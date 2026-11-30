@@ -47,12 +47,34 @@ const db = {
 
 const firebaseServiceAccount = loadFirebaseServiceAccount();
 
+// Inteiro positivo vindo do ambiente; valor ausente/inválido cai no padrão e
+// o resultado é limitado a [min, max] para um .env errado não estourar custo.
+function inteiroDoAmbiente(name, padrao, { min = 1, max = 1000 } = {}) {
+  const valor = parseInt(process.env[name], 10);
+  if (Number.isNaN(valor)) return padrao;
+  return Math.min(Math.max(valor, min), max);
+}
+
+const port = parseInt(process.env.PORT || '3000', 10);
+
+// Geração de código com IA - tetos que limitam custo/tempo de uma geração.
+// Tudo opcional: sem variáveis, valem os padrões e o boot não é afetado.
+const codegen = {
+  maxArquivos: inteiroDoAmbiente('CODEGEN_MAX_ARQUIVOS', 30, { max: 60 }),
+  maxCamadas: inteiroDoAmbiente('CODEGEN_MAX_CAMADAS', 6, { max: 10 }),
+  concorrencia: inteiroDoAmbiente('CODEGEN_CONCORRENCIA', 4, { max: 8 }),
+  // Permite um modelo mais rápido/barato só para os arquivos; vazio = usa o
+  // mesmo CLAUDE_MODEL do resto do sistema.
+  modelo: process.env.CLAUDE_MODEL_CODEGEN || null,
+};
+
 module.exports = {
   db,
   firebaseServiceAccount,
-  port: parseInt(process.env.PORT || '3000', 10),
+  port,
   jwtSecret: requireEnv('JWT_SECRET'),
   claudeApiKey: process.env.Claude_API,
   claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
+  codegen,
   createGoogleAuthClient,
 };
