@@ -19,6 +19,8 @@ const tecnologiasProjetoController = require("./controllers/tecnologiasProjeto/t
 const testesController = require("./controllers/testes/testesController.js");
 const treinamentosController = require("./controllers/treinamentos/treinamentosController.js");
 const relatoriosController = require("./controllers/Relatorios/relatoriosController.js");
+const codigoController = require("./controllers/codigo/codigoController.js");
+const githubController = require("./controllers/github/githubController.js");
 
 
 const app = express();
@@ -173,6 +175,22 @@ app.get("/api/ai/gerar-documento/status/:jobId", authenticateToken, require("./c
 app.post("/api/ai/retrabalhar-secoes", authenticateToken, require("./controllers/aiController/aiController").retrabalharSecoes);
 app.post("/api/ai/chat-documento", authenticateToken, require("./controllers/aiController/aiController").chatDocumento);
 app.get("/api/ai/retrabalhar-secoes/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
+
+// --- GERAÇÃO DE CÓDIGO COM IA (em camadas) ---
+app.get("/api/ai/gerar-codigo/contexto/:projetoId", authenticateToken, codigoController.contexto);
+app.post("/api/ai/gerar-codigo", authenticateToken, codigoController.gerar);
+app.get("/api/ai/gerar-codigo/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
+
+// --- GITHUB (OAuth por usuário + publicação do código gerado) ---
+app.get("/api/github/status", authenticateToken, githubController.status);
+app.post("/api/github/oauth/iniciar", authenticateToken, githubController.iniciarOAuth);
+// O callback NÃO usa authenticateToken: quem chama é o navegador, redirecionado
+// pelo GitHub, sem o header Authorization. A proteção é o "state" de uso único
+// gerado em /oauth/iniciar e preso ao usuário autenticado.
+app.get("/api/github/oauth/callback", githubController.callbackOAuth);
+app.delete("/api/github/conexao", authenticateToken, githubController.desconectar);
+app.get("/api/github/repositorios", authenticateToken, githubController.listarRepositorios);
+app.post("/api/documentos/:id/publicar-github", authenticateToken, githubController.publicarDocumento);
 
 // Rota Relatorio
 app.get("/api/relatorios/dashboard", authenticateToken, relatoriosController.getDashboardStats);

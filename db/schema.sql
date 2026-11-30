@@ -206,6 +206,21 @@ CREATE TABLE IF NOT EXISTS "usuarios" (
   UNIQUE ("email")
 );
 
+-- Conexão de cada usuário com o próprio GitHub (OAuth). O token fica CIFRADO
+-- (AES-256-GCM, ver service/github/cripto.js) e nunca é devolvido ao frontend.
+-- FK inline (e não no bloco ALTER TABLE abaixo) para que esta tabela possa ser
+-- criada também pelo script idempotente db/migrar-usuario-github.js.
+CREATE TABLE IF NOT EXISTS "usuario_github" (
+  "usuario_id" bigint NOT NULL REFERENCES "usuarios" ("id") ON UPDATE NO ACTION ON DELETE CASCADE,
+  "github_user_id" bigint NOT NULL,
+  "github_login" varchar(255) NOT NULL,
+  "access_token_enc" text NOT NULL,
+  "scope" text,
+  "conectado_em" timestamptz NOT NULL DEFAULT now(),
+  "atualizado_em" timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY ("usuario_id")
+);
+
 ALTER TABLE "clientes" ADD CONSTRAINT "clientes_endereco_id_fkey" FOREIGN KEY ("endereco_id") REFERENCES "enderecos" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION;
 ALTER TABLE "contribuidores_projeto" ADD CONSTRAINT "contribuidores_projeto_contribuidor_id_fkey" FOREIGN KEY ("contribuidor_id") REFERENCES "contribuidores" ("id") ON UPDATE NO ACTION ON DELETE NO ACTION;
 ALTER TABLE "contribuidores_projeto" ADD CONSTRAINT "contribuidores_projeto_projeto_id_fkey" FOREIGN KEY ("projeto_id") REFERENCES "projetos" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;

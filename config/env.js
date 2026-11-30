@@ -68,6 +68,18 @@ const codegen = {
   modelo: process.env.CLAUDE_MODEL_CODEGEN || null,
 };
 
+// OAuth do GitHub (cada usuário conecta a própria conta). Opcional no boot:
+// sem estas variáveis os endpoints /api/github/* respondem "não configurado"
+// em vez de derrubar o servidor inteiro.
+const github = {
+  clientId: process.env.GITHUB_CLIENT_ID || null,
+  clientSecret: process.env.GITHUB_CLIENT_SECRET || null,
+  redirectUri:
+    process.env.GITHUB_OAUTH_REDIRECT_URI || `http://localhost:${port}/api/github/oauth/callback`,
+  // Chave AES-256 (32 bytes em base64) que cifra o token do GitHub no banco.
+  tokenEncKey: process.env.GITHUB_TOKEN_ENC_KEY || null,
+};
+
 module.exports = {
   db,
   firebaseServiceAccount,
@@ -76,5 +88,6 @@ module.exports = {
   claudeApiKey: process.env.Claude_API,
   claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
   codegen,
+  github,
   createGoogleAuthClient,
 };

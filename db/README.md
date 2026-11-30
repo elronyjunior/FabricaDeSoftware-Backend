@@ -28,6 +28,10 @@ arquivo, o banco de dev/produção real, e (se você tiver um `fabrica_software_
 local) o banco de teste local. Esqueça um desses e o CI ou os testes locais
 divergem silenciosamente do banco real.
 
+- Tabela `usuario_github` — token do GitHub (cifrado) de cada usuário. Já está neste
+  `schema.sql` (para o CI) e, nos bancos que já existiam, é criada por
+  `node db/migrar-usuario-github.js --alvo=teste|real` (idempotente; só cria a
+  tabela, nunca altera nem apaga dados).
 - `conteudo_json jsonb` adicionada em `documentos` — armazena o JSON estruturado
   gerado pela IA (antes descartado após criar o Google Doc), para permitir
   edição in-app. Aplicada via `ALTER TABLE documentos ADD COLUMN conteudo_json jsonb;`
