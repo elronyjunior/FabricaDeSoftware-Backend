@@ -16,6 +16,8 @@ const {
   buildTurnoRefinamentoDiagrama,
   buildDocumentoPrompt,
   buildDocumentoMermaidPrompt,
+  CHAT_DOCUMENTO_SYSTEM,
+  buildTurnoChatDocumento,
   formatRequisitoForApi,
   buildRetrabalhoPrompt,
   buscarSecaoPorCaminho,
@@ -481,6 +483,61 @@ exports.retrabalharSecoes = async (req, res) => {
   });
 };
 
+// Chat com memória para editar um documento em formato texto já existente
+// (ver Visualizar_Documento_Screen.dart) - complementa o retrabalharSecoes
+// (que reescreve só seções pré-selecionadas): aqui a pessoa pede em
+// linguagem natural qualquer mudança no documento inteiro, sem precisar
+// selecionar seções antes. Síncrono (sem job): mesmo assim pode demorar
+// alguns segundos porque reenvia/recebe o documento inteiro a cada turno.
+exports.chatDocumento = async (req, res) => {
+  try {
+    const { sessionId, mensagem, documento } = req.body;
+
+    if (!mensagem?.trim()) {
+      return res.status(400).json({ error: 'mensagem é obrigatória.' });
+    }
+    if (!documento || !Array.isArray(documento.secoes)) {
+      return res.status(400).json({ error: 'documento (com secoes) é obrigatório.' });
+    }
+
+    const sessaoExistente = sessionId ? getSession(sessionId) : null;
+
+    const turnoUsuario = {
+      role: 'user',
+      content: buildTurnoChatDocumento({ mensagem: mensagem.trim(), documento }),
+    };
+
+    const historico = sessaoExistente ? [...sessaoExistente.messages, turnoUsuario] : [turnoUsuario];
+
+    const data = await chatJsonConversation({
+      system: CHAT_DOCUMENTO_SYSTEM,
+      messages: historico,
+      temperature: 0.45,
+      maxTokens: 16000,
+    });
+
+    const turnoAssistente = { role: 'assistant', content: JSON.stringify(data) };
+
+    let sessionIdFinal = sessionId;
+    if (sessaoExistente) {
+      appendTurns(sessionId, [turnoUsuario, turnoAssistente]);
+    } else {
+      sessionIdFinal = createSession({ system: CHAT_DOCUMENTO_SYSTEM, messages: [turnoUsuario, turnoAssistente] });
+    }
+
+    res.json({
+      sessionId: sessionIdFinal,
+      resposta_chat: data.resposta_chat || null,
+      documento: data.documento || null,
+    });
+  } catch (error) {
+    console.error('Erro IA Chat Documento:', error);
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao conversar sobre o documento') });
+  }
+};
+
+// Genérico: consulta o status de qualquer job de IA (geração de documento ou
+// retrabalho de seções), já que o jobStore não distingue a origem.
 exports.statusJob = (req, res) => {
   const job = getJob(req.params.jobId);
 

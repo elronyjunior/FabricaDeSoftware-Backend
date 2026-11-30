@@ -171,6 +171,7 @@ app.post("/api/ai/refinar-diagrama-caso-uso", authenticateToken, require("./cont
 app.post("/api/ai/gerar-documento", authenticateToken, require("./controllers/aiController/aiController").gerarDocumentoIA);
 app.get("/api/ai/gerar-documento/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
 app.post("/api/ai/retrabalhar-secoes", authenticateToken, require("./controllers/aiController/aiController").retrabalharSecoes);
+app.post("/api/ai/chat-documento", authenticateToken, require("./controllers/aiController/aiController").chatDocumento);
 app.get("/api/ai/retrabalhar-secoes/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
 
 // Rota Relatorio
