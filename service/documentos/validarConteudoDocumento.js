@@ -4,6 +4,8 @@
 // in-app (v1), então só checamos que continua sendo uma lista, sem validar
 // a estrutura interna dela.
 
+const { validarCaminho, detectarConflitos } = require('../codegen/caminhos');
+
 function eTexto(valor) {
   return typeof valor === 'string';
 }
@@ -61,6 +63,87 @@ function validarConteudoDiagramaMermaid(conteudo) {
   return null;
 }
 
+const STATUS_ARQUIVO_CODIGO = ['ok', 'truncado', 'falhou'];
+const MAX_ARQUIVOS_CODIGO = 200;
+
+function eListaDeTextos(valor) {
+  return Array.isArray(valor) && valor.every((item) => eTexto(item));
+}
+
+function validarArquivoCodigo(arquivo, indice) {
+  const rotulo = `arquivos[${indice}]`;
+
+  if (typeof arquivo !== 'object' || arquivo === null || Array.isArray(arquivo)) {
+    return `${rotulo}: deve ser um objeto`;
+  }
+
+  const caminho = validarCaminho(arquivo.caminho);
+  if (!caminho.ok) return `${rotulo}.caminho: ${caminho.motivo}`;
+  if (caminho.caminho !== arquivo.caminho) return `${rotulo}.caminho: deve estar normalizado`;
+
+  if (!eTexto(arquivo.conteudo)) return `${rotulo}.conteudo: deve ser texto`;
+
+  for (const campo of ['linguagem', 'descricao', 'aviso', 'erro']) {
+    if (arquivo[campo] != null && !eTexto(arquivo[campo])) return `${rotulo}.${campo}: deve ser texto`;
+  }
+
+  if (arquivo.status != null && !STATUS_ARQUIVO_CODIGO.includes(arquivo.status)) {
+    return `${rotulo}.status: deve ser um de ${STATUS_ARQUIVO_CODIGO.join(', ')}`;
+  }
+
+  return null;
+}
+
+// Formato "Código-Fonte" (ver service/codegen/persistencia.js): lista de
+// arquivos gerados pela IA + metadados do plano + dados do repositório do
+// GitHub depois de publicado. Os caminhos passam pela mesma validação usada
+// no planejamento e na publicação (service/codegen/caminhos.js).
+function validarConteudoCodigoFonte(conteudo) {
+  if (conteudo.titulo !== undefined && !eTexto(conteudo.titulo)) {
+    return 'titulo deve ser texto';
+  }
+
+  if (conteudo.resumo_arquitetura != null && !eTexto(conteudo.resumo_arquitetura)) {
+    return 'resumo_arquitetura deve ser texto';
+  }
+
+  if (conteudo.stack != null && !eListaDeTextos(conteudo.stack)) {
+    return 'stack deve ser uma lista de textos';
+  }
+
+  if (conteudo.convencoes != null && !eListaDeTextos(conteudo.convencoes)) {
+    return 'convencoes deve ser uma lista de textos';
+  }
+
+  if (conteudo.camadas != null && !Array.isArray(conteudo.camadas)) {
+    return 'camadas deve ser uma lista';
+  }
+
+  if (!Array.isArray(conteudo.arquivos)) {
+    return 'arquivos deve ser uma lista';
+  }
+
+  if (conteudo.arquivos.length > MAX_ARQUIVOS_CODIGO) {
+    return `arquivos passa do limite de ${MAX_ARQUIVOS_CODIGO}`;
+  }
+
+  for (let i = 0; i < conteudo.arquivos.length; i += 1) {
+    const erro = validarArquivoCodigo(conteudo.arquivos[i], i);
+    if (erro) return erro;
+  }
+
+  const conflitos = detectarConflitos(conteudo.arquivos.map((a) => a.caminho));
+  if (conflitos.length > 0) return `arquivos: ${conflitos[0]}`;
+
+  if (conteudo.repositorio != null) {
+    const repo = conteudo.repositorio;
+    if (typeof repo !== 'object' || Array.isArray(repo)) return 'repositorio deve ser um objeto';
+    if (!eTexto(repo.url) || !repo.url.trim()) return 'repositorio.url deve ser texto não-vazio';
+  }
+
+  return null;
+}
+
 // Retorna null quando válido, ou uma string descrevendo o primeiro problema.
 function validarConteudoDocumento(conteudo) {
   if (typeof conteudo !== 'object' || conteudo === null || Array.isArray(conteudo)) {
@@ -69,6 +152,10 @@ function validarConteudoDocumento(conteudo) {
 
   if (conteudo.formato === 'mermaid') {
     return validarConteudoDiagramaMermaid(conteudo);
+  }
+
+  if (conteudo.formato === 'codigo') {
+    return validarConteudoCodigoFonte(conteudo);
   }
 
   if (conteudo.titulo !== undefined && !eTexto(conteudo.titulo)) {

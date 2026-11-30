@@ -3,10 +3,10 @@
 // Listar todos os usuários
 exports.index = async (req, res) => {
   try {
-    const result = await pool.query("SELECT id, nome, email, nivel FROM usuarios");
+    const result = await pool.query("SELECT id, nome, email, nivel, telefone FROM usuarios");
     res.json(result.rows);
   } catch (error) {
-    console.error('Erro ao atualizar usuário:', error);
+    console.error('Erro ao listar usuários:', error);
     res.status(500).json({ error: error.message });
   }
 };
@@ -50,7 +50,7 @@ exports.show = async (req, res) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
-      "SELECT id, nome, email, nivel FROM usuarios WHERE id = $1",
+      "SELECT id, nome, email, nivel, telefone FROM usuarios WHERE id = $1",
       [id]
     );
     if (result.rows.length === 0) {

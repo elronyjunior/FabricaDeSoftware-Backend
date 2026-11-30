@@ -1,0 +1,250 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fabrica de Software TEGRA - 07 CI/CD. Integra o GitHub Actions a AWS via OIDC
+  (sem AWS_ACCESS_KEY guardada em lugar nenhum). Um papel por repositorio, cada
+  um com o minimo necessario: o backend publica a imagem e atualiza a stack 05;
+  o frontend envia o site para o S3 e limpa o cache do CloudFront.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Identificacao}
+        Parameters: [Projeto, Ambiente]
+      - Label: {default: GitHub}
+        Parameters: [RepositorioBackend, RepositorioFrontend, BranchDeploy, ArnProvedorOidcExistente]
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: fabrica-software
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+  Ambiente:
+    Type: String
+    Default: producao
+    AllowedValues: [producao, homologacao, testes]
+  RepositorioBackend:
+    Type: String
+    Default: elronyjunior/FabricaDeSoftware-Backend
+    Description: dono/repositorio no GitHub.
+  RepositorioFrontend:
+    Type: String
+    Default: elronyjunior/FabricaDeSoftware-Frontend
+  BranchDeploy:
+    Type: String
+    Default: main
+    Description: So workflows dessa branch (ou do GitHub Environment com o nome do Ambiente) assumem os papeis.
+  ArnProvedorOidcExistente:
+    Type: String
+    Default: ''
+    Description: >-
+      Cada conta AWS so pode ter UM provedor token.actions.githubusercontent.com.
+      Se ele ja existir (IAM > Provedores de identidade), cole o ARN aqui.
+
+Conditions:
+  CriarProvedor: !Equals [!Ref ArnProvedorOidcExistente, '']
+
+Resources:
+  ProvedorOidcGithub:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CriarProvedor
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+
+  # ---------------------------------------------------------------- Backend
+  # Papel que o PROPRIO CloudFormation usa ao atualizar a stack 05 a pedido do
+  # pipeline. Assim o GitHub nao recebe permissao direta sobre ECS/IAM.
+  PapelCloudFormationBackend:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Projeto}-${Ambiente}-cfn-backend'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudformation.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: atualizar-servico-api
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DefinicoesDeTarefa
+                Effect: Allow
+                Action:
+                  - ecs:RegisterTaskDefinition
+                  - ecs:DeregisterTaskDefinition
+                  - ecs:DescribeTaskDefinition
+                  - ecs:TagResource
+                  - ecs:UntagResource
+                  - ecs:ListTagsForResource
+                Resource: '*'
+              - Sid: ServicoApi
+                Effect: Allow
+                Action: [ecs:UpdateService, ecs:DescribeServices]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:service/${Cluster}/*'
+                  - Cluster: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-Cluster'}
+              - Sid: PassarPapeisDaTarefa
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelExecucaoArn'}
+                  - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelTarefaArn'}
+                Condition:
+                  StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}
+              - Sid: Leituras
+                Effect: Allow
+                Action:
+                  - ecs:DescribeClusters
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeVpcs
+                  - elasticloadbalancing:Describe*
+                  - application-autoscaling:Describe*
+                  - cloudwatch:DescribeAlarms
+                  - logs:DescribeLogGroups
+                  - iam:GetRole
+                Resource: '*'
+
+  PapelGithubBackend:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Projeto}-${Ambiente}-github-backend'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CriarProvedor
+                - !Ref ProvedorOidcGithub
+                - !Ref ArnProvedorOidcExistente
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:${RepositorioBackend}:ref:refs/heads/${BranchDeploy}'
+                  - !Sub 'repo:${RepositorioBackend}:environment:${Ambiente}'
+      Policies:
+        - PolicyName: deploy-backend
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: LoginEcr
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Sid: PublicarImagem
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                Resource: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-RepositorioArn'}
+              - Sid: AtualizarStackBackend
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Projeto}-${Ambiente}-backend/*'
+              - Sid: LerTemplate
+                Effect: Allow
+                Action: [cloudformation:GetTemplateSummary, cloudformation:ValidateTemplate]
+                Resource: '*'
+              - Sid: UsarPapelDoCloudFormation
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt PapelCloudFormationBackend.Arn
+                Condition:
+                  StringEquals: {iam:PassedToService: cloudformation.amazonaws.com}
+              - Sid: AcompanharDeploy
+                Effect: Allow
+                Action: [ecs:DescribeServices, ecs:DescribeTasks, ecs:ListTasks]
+                Resource: '*'
+              - Sid: MigracaoDoBanco
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Projeto}-${Ambiente}-api:*'
+              - Sid: PassarPapeisNaMigracao
+                Effect: Allow
+                Action: iam:PassRole
+                Resource:
+                  - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelExecucaoArn'}
+                  - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelTarefaArn'}
+                Condition:
+                  StringEquals: {iam:PassedToService: ecs-tasks.amazonaws.com}
+
+  # ---------------------------------------------------------------- Frontend
+  PapelGithubFrontend:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Projeto}-${Ambiente}-github-frontend'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CriarProvedor
+                - !Ref ProvedorOidcGithub
+                - !Ref ArnProvedorOidcExistente
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:${RepositorioFrontend}:ref:refs/heads/${BranchDeploy}'
+                  - !Sub 'repo:${RepositorioFrontend}:environment:${Ambiente}'
+      Policies:
+        - PolicyName: deploy-frontend
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ListarBucket
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-BucketSiteArn'}
+              - Sid: EnviarSite
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
+                Resource: !Sub
+                  - '${Arn}/*'
+                  - Arn: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-BucketSiteArn'}
+              - Sid: LimparCache
+                Effect: Allow
+                Action: [cloudfront:CreateInvalidation, cloudfront:GetInvalidation]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Id}'
+                  - Id: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-DistribuicaoId'}
+              - Sid: LerSaidasDaStack
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${Projeto}-${Ambiente}-frontend/*'
+
+Outputs:
+  PapelGithubBackendArn:
+    Description: Use em aws-actions/configure-aws-credentials (role-to-assume) no repositorio do backend.
+    Value: !GetAtt PapelGithubBackend.Arn
+  PapelGithubFrontendArn:
+    Description: Use em aws-actions/configure-aws-credentials (role-to-assume) no repositorio do frontend.
+    Value: !GetAtt PapelGithubFrontend.Arn
+  PapelCloudFormationBackendArn:
+    Description: Passe em --role-arn no "aws cloudformation deploy" feito pelo pipeline.
+    Value: !GetAtt PapelCloudFormationBackend.Arn

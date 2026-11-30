@@ -1,0 +1,326 @@
+// Publicação do código gerado no GitHub do USUÁRIO, compartilhada por:
+// - POST /api/ai/gerar-codigo com `repositorio` (o destino é escolhido ANTES
+//   de gastar com a IA e o código vai para lá assim que fica pronto);
+// - POST /api/documentos/:id/publicar-github (botão "Publicar no GitHub").
+//
+// Mesmas regras do githubController: o token do usuário nunca sai do servidor
+// (não vai em resposta nem em log) e nada é apagado no GitHub.
+
+const pool = require('../../db');
+const { github } = require('../../config/env');
+const githubClient = require('./githubClient');
+const conexaoRepository = require('./conexaoRepository');
+const { validarNomeRepo } = require('./nomeRepo');
+const { validarCaminho } = require('../codegen/caminhos');
+
+const { GithubError } = githubClient;
+
+const MAX_DESCRICAO = 350;
+const DESCRICAO_PADRAO = 'Gerado pela Fábrica de Software (IA)';
+const MAX_TAMANHO_MOTIVO = 300;
+const MENSAGEM_COMMIT_GERACAO = 'Código gerado pela Fábrica de Software';
+const PREFIXO_BRANCH = 'fabrica-de-software/codigo-';
+const DONO_VALIDO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+const MSG = {
+  naoConfigurado: 'A integração com o GitHub não está configurada neste servidor.',
+  naoConectado: 'Conecte sua conta do GitHub antes de escolher onde o código vai ficar.',
+  tokenInvalido: 'A conexão com o GitHub expirou ou foi revogada. Conecte sua conta novamente.',
+  nomeEmUso: 'Já existe um repositório com esse nome na sua conta do GitHub. Escolha outro nome ou use o repositório existente.',
+};
+
+// Erro de validação do destino, com o status HTTP que o controller deve devolver.
+class DestinoInvalidoError extends Error {
+  constructor(message, { status = 400, codigo = 'repositorio_invalido' } = {}) {
+    super(message);
+    this.name = 'DestinoInvalidoError';
+    this.status = status;
+    this.codigo = codigo;
+  }
+}
+
+function githubConfigurado() {
+  return Boolean(github.clientId && github.clientSecret && github.tokenEncKey);
+}
+
+// Texto seguro para log (nunca o corpo da resposta nem o token).
+function descreverErro(erro) {
+  if (erro instanceof GithubError) return `${erro.codigo} (HTTP ${erro.status ?? 'sem resposta'})`;
+  return erro && erro.message ? erro.message : 'erro desconhecido';
+}
+
+// Separa o que vai para o GitHub do que fica de fora: arquivos que falharam
+// na geração e caminhos inválidos (revalidados aqui, defesa em profundidade).
+function separarArquivos(arquivos) {
+  const publicaveis = [];
+  const ignorados = [];
+
+  for (const arquivo of arquivos) {
+    if (arquivo.status === 'falhou') {
+      const motivo =
+        typeof arquivo.erro === 'string' && arquivo.erro.trim()
+          ? arquivo.erro.trim().slice(0, MAX_TAMANHO_MOTIVO)
+          : 'a geração deste arquivo falhou';
+      ignorados.push({ caminho: arquivo.caminho, motivo });
+      continue;
+    }
+
+    const caminho = validarCaminho(arquivo.caminho);
+    if (!caminho.ok) {
+      ignorados.push({ caminho: String(arquivo.caminho), motivo: `caminho inválido: ${caminho.motivo}` });
+      continue;
+    }
+
+    publicaveis.push({ caminho: caminho.caminho, conteudo: arquivo.conteudo });
+  }
+
+  return { publicaveis, ignorados };
+}
+
+// Grava os dados do repositório no JSON do documento. Com `definirUrl`, troca
+// também arquivo_url (o marcador "codigo-fonte://pendente") pela URL do repositório.
+async function gravarRepositorio(documentoId, repositorio, { definirUrl }) {
+  if (definirUrl) {
+    await pool.query(
+      `UPDATE documentos SET conteudo_json = jsonb_set(conteudo_json, '{repositorio}', $1::jsonb), arquivo_url = $2 WHERE id = $3`,
+      [JSON.stringify(repositorio), repositorio.url, documentoId]
+    );
+    return;
+  }
+
+  await pool.query(
+    `UPDATE documentos SET conteudo_json = jsonb_set(conteudo_json, '{repositorio}', $1::jsonb) WHERE id = $2`,
+    [JSON.stringify(repositorio), documentoId]
+  );
+}
+
+function nomeDoBranchNovo(agora = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${PREFIXO_BRANCH}${agora.getFullYear()}${p(agora.getMonth() + 1)}${p(agora.getDate())}-${p(agora.getHours())}${p(agora.getMinutes())}${p(agora.getSeconds())}`;
+}
+
+// Lê e valida `repositorio` do corpo da requisição (sem rede).
+//   { tipo: 'novo', nome, privado?, descricao? }
+//   { tipo: 'existente', nome_completo: 'dono/repositorio' }
+function lerPedidoDeDestino(repositorio) {
+  if (typeof repositorio !== 'object' || repositorio === null || Array.isArray(repositorio)) {
+    throw new DestinoInvalidoError('"repositorio" deve ser um objeto.');
+  }
+
+  if (repositorio.tipo === 'novo') {
+    const nome = validarNomeRepo(repositorio.nome);
+    if (!nome.ok) throw new DestinoInvalidoError(`Nome do repositório inválido: ${nome.motivo}.`);
+
+    let privado = true;
+    if (repositorio.privado !== undefined && repositorio.privado !== null) {
+      if (typeof repositorio.privado !== 'boolean') {
+        throw new DestinoInvalidoError('O campo "privado" deve ser verdadeiro ou falso.');
+      }
+      privado = repositorio.privado;
+    }
+
+    let descricao = DESCRICAO_PADRAO;
+    if (repositorio.descricao !== undefined && repositorio.descricao !== null) {
+      if (typeof repositorio.descricao !== 'string') {
+        throw new DestinoInvalidoError('A descrição do repositório deve ser um texto.');
+      }
+      const limpa = repositorio.descricao.replace(/\s+/g, ' ').trim();
+      if (limpa.length > MAX_DESCRICAO) {
+        throw new DestinoInvalidoError(`A descrição do repositório pode ter no máximo ${MAX_DESCRICAO} caracteres.`);
+      }
+      if (limpa) descricao = limpa;
+    }
+
+    return { tipo: 'novo', nome: nome.nome, privado, descricao };
+  }
+
+  if (repositorio.tipo === 'existente') {
+    const partes = typeof repositorio.nome_completo === 'string' ? repositorio.nome_completo.trim().split('/') : [];
+    const nome = partes.length === 2 ? validarNomeRepo(partes[1]) : { ok: false };
+    if (partes.length !== 2 || !DONO_VALIDO.test(partes[0]) || !nome.ok) {
+      throw new DestinoInvalidoError('Informe o repositório existente como "dono/repositorio".');
+    }
+    return { tipo: 'existente', owner: partes[0], nome: nome.nome };
+  }
+
+  throw new DestinoInvalidoError('"repositorio.tipo" deve ser "novo" ou "existente".');
+}
+
+async function removerConexaoSemFalhar(usuarioId) {
+  try {
+    await conexaoRepository.removerConexao(usuarioId);
+  } catch (erro) {
+    console.error('Não foi possível remover a conexão inválida do GitHub:', descreverErro(erro));
+  }
+}
+
+// Valida o destino ANTES da geração começar (para não gastar com a IA e só
+// descobrir no fim que o repositório não serve). Devolve o destino preparado,
+// que carrega o token em memória até a publicação. Lança DestinoInvalidoError.
+async function prepararDestino({ usuarioId, repositorio }) {
+  const pedido = lerPedidoDeDestino(repositorio);
+
+  if (!githubConfigurado()) {
+    throw new DestinoInvalidoError(MSG.naoConfigurado, { status: 503, codigo: 'github_nao_configurado' });
+  }
+  if (usuarioId === undefined || usuarioId === null || usuarioId === '') {
+    throw new DestinoInvalidoError('Usuário não identificado.', { status: 401, codigo: 'usuario_nao_identificado' });
+  }
+
+  const conexao = await conexaoRepository.buscarTokenDaConexao(usuarioId);
+  if (!conexao) throw new DestinoInvalidoError(MSG.naoConectado, { status: 412, codigo: 'github_nao_conectado' });
+  const token = conexao.accessToken;
+
+  try {
+    const { login } = await githubClient.buscarUsuarioAutenticado(token);
+
+    if (pedido.tipo === 'novo') {
+      if (await githubClient.repositorioExiste(token, login, pedido.nome)) {
+        throw new DestinoInvalidoError(MSG.nomeEmUso, { status: 409, codigo: 'nome_em_uso' });
+      }
+      return { ...pedido, token, owner: login };
+    }
+
+    if (pedido.owner.toLowerCase() !== login.toLowerCase()) {
+      throw new DestinoInvalidoError(
+        `Por enquanto só é possível usar repositórios da sua própria conta (${login}).`,
+        { status: 400, codigo: 'repositorio_de_outra_conta' }
+      );
+    }
+    const repo = await githubClient.buscarRepositorio(token, pedido.owner, pedido.nome);
+    if (!repo) {
+      throw new DestinoInvalidoError('Repositório não encontrado na sua conta do GitHub.', {
+        status: 404,
+        codigo: 'repositorio_nao_encontrado',
+      });
+    }
+    if (!repo.podeEscrever) {
+      throw new DestinoInvalidoError('Sua conta não tem permissão de escrita nesse repositório.', {
+        status: 403,
+        codigo: 'github_sem_permissao',
+      });
+    }
+    if (repo.vazio) {
+      throw new DestinoInvalidoError(
+        'Esse repositório está vazio (sem nenhum commit). Crie um commit inicial nele (ex.: um README) ou escolha "novo repositório".',
+        { status: 400, codigo: 'repositorio_vazio' }
+      );
+    }
+
+    return {
+      tipo: 'existente',
+      token,
+      owner: repo.owner,
+      nome: repo.nome,
+      url: repo.url,
+      privado: repo.privado,
+      branchBase: repo.branchPadrao,
+      branch: nomeDoBranchNovo(),
+    };
+  } catch (erro) {
+    if (erro instanceof DestinoInvalidoError) throw erro;
+    if (erro instanceof GithubError) {
+      if (erro.codigo === 'github_token_invalido') {
+        await removerConexaoSemFalhar(usuarioId);
+        throw new DestinoInvalidoError(MSG.tokenInvalido, { status: 412, codigo: 'github_token_invalido' });
+      }
+      const status = erro.codigo === 'github_sem_permissao' ? 403 : 502;
+      throw new DestinoInvalidoError(erro.message, { status, codigo: erro.codigo });
+    }
+    throw erro;
+  }
+}
+
+// Resumo do destino para mostrar ao usuário (sem o token).
+function resumoDoDestino(destino) {
+  if (!destino) return null;
+  return destino.tipo === 'novo'
+    ? { tipo: 'novo', nome_completo: `${destino.owner}/${destino.nome}`, privado: destino.privado }
+    : { tipo: 'existente', nome_completo: `${destino.owner}/${destino.nome}`, branch: destino.branch };
+}
+
+// Publica os arquivos gerados no destino preparado e registra no documento.
+// Nunca lança: devolve { ok: true, repositorio, publicados, ignorados } ou
+// { ok: false, message, repositorio_url? } - o código já está salvo no
+// sistema de qualquer jeito, e o botão "Publicar no GitHub" serve de nova tentativa.
+async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
+  let repositorioUrl = null;
+
+  try {
+    const { publicaveis, ignorados } = separarArquivos(arquivos);
+    if (publicaveis.length === 0) {
+      return { ok: false, message: 'Nenhum arquivo gerado pode ser publicado (todos falharam).' };
+    }
+
+    let alvo;
+    if (destino.tipo === 'novo') {
+      const criado = await githubClient.criarRepositorio(destino.token, {
+        nome: destino.nome,
+        descricao: destino.descricao,
+        privado: destino.privado,
+      });
+      alvo = { owner: criado.owner, nome: criado.nome, url: criado.url, privado: criado.privado, branch: criado.branch };
+      repositorioUrl = alvo.url;
+      // Registra já o repositório criado: se o envio falhar, o botão
+      // "Publicar no GitHub" o reaproveita em vez de bater em "nome em uso".
+      try {
+        await gravarRepositorio(documentoId, { ...alvo, commit_sha: null, publicado_em: null }, { definirUrl: false });
+      } catch (erro) {
+        console.error(`Não foi possível registrar o repositório criado (documento ${documentoId}):`, descreverErro(erro));
+      }
+    } else {
+      repositorioUrl = destino.url;
+      await githubClient.criarBranch(destino.token, {
+        owner: destino.owner,
+        nome: destino.nome,
+        novoBranch: destino.branch,
+        aPartirDe: destino.branchBase,
+      });
+      alvo = { owner: destino.owner, nome: destino.nome, url: destino.url, privado: destino.privado, branch: destino.branch };
+    }
+
+    const { commitSha } = await githubClient.publicarArquivos(destino.token, {
+      owner: alvo.owner,
+      nome: alvo.nome,
+      branch: alvo.branch,
+      arquivos: publicaveis,
+      mensagem: MENSAGEM_COMMIT_GERACAO,
+    });
+
+    const repositorio = {
+      url: alvo.url,
+      owner: alvo.owner,
+      nome: alvo.nome,
+      privado: alvo.privado,
+      branch: alvo.branch,
+      ...(destino.tipo === 'existente' ? { branch_url: `${alvo.url}/tree/${alvo.branch}` } : {}),
+      commit_sha: commitSha,
+      publicado_em: new Date().toISOString(),
+    };
+    await gravarRepositorio(documentoId, repositorio, { definirUrl: true });
+
+    return { ok: true, repositorio, publicados: publicaveis.length, ignorados };
+  } catch (erro) {
+    console.error(`Falha ao publicar o código gerado (documento ${documentoId}) no GitHub:`, descreverErro(erro));
+    let message =
+      erro instanceof GithubError ? erro.message : 'Erro interno ao publicar o código no GitHub.';
+    if (erro instanceof GithubError && erro.codigo === 'nome_em_uso') message = MSG.nomeEmUso;
+    return {
+      ok: false,
+      message: `O código foi salvo no sistema, mas não foi enviado ao GitHub: ${message} Use "Publicar no GitHub" para tentar de novo.`,
+      ...(repositorioUrl ? { repositorio_url: repositorioUrl } : {}),
+    };
+  }
+}
+
+module.exports = {
+  DestinoInvalidoError,
+  prepararDestino,
+  publicarCodigoGerado,
+  resumoDoDestino,
+  lerPedidoDeDestino,
+  separarArquivos,
+  gravarRepositorio,
+  nomeDoBranchNovo,
+  PREFIXO_BRANCH,
+};

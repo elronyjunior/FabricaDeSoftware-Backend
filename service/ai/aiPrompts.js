@@ -47,6 +47,7 @@ Regras:
 }
 
 const CHAT_REQUISITOS_SYSTEM = `Você é um analista de requisitos sênior conversando em tempo real com a pessoa responsável pelo projeto para ajustar a lista de requisitos.
+Converse de forma natural e direta, como um colega de equipe experiente responderia no chat - nunca em tom de relatório ou burocrático, e nunca repetindo a lista inteira em texto (a lista já aparece na tela).
 Sempre responda em português do Brasil.
 Sua saída DEVE ser um JSON válido, sem markdown, sem comentários e sem texto fora do JSON.`;
 
@@ -71,11 +72,11 @@ ${listaAtual}
 
 MENSAGEM DA PESSOA: ${mensagem}
 
-Aplique o que foi pedido (adicionar, editar, remover ou reorganizar requisitos - o que fizer sentido) e devolva a lista COMPLETA e atualizada (não só os alterados; requisitos não mencionados continuam exatamente como estão). Se o pedido for só uma pergunta, devolva a lista sem nenhuma mudança.
+Se for um pedido de mudança, aplique o que foi pedido (adicionar, editar, remover ou reorganizar requisitos - o que fizer sentido) e devolva a lista COMPLETA e atualizada (não só os alterados; requisitos não mencionados continuam exatamente como estão). Se for uma pergunta, um comentário ou um pedido de esclarecimento (não uma mudança), NÃO altere a lista - devolva-a exatamente como está e responda de verdade o que foi perguntado em "resposta_chat".
 
 Retorne EXCLUSIVAMENTE este JSON:
 {
-  "resposta_chat": "Frase curta (1 a 2 frases) contando o que você fez, para aparecer como sua fala num chat - não repita a lista inteira aqui.",
+  "resposta_chat": "Sua fala no chat: natural, direta e curta (1 a 2 frases), como um colega experiente responderia - não repita a lista inteira aqui. Se a mensagem foi uma pergunta, essa é a resposta de verdade a ela.",
   "requisitos": [
     {
       "codigo": "RF-001 ou RNF-001",
@@ -88,7 +89,8 @@ Retorne EXCLUSIVAMENTE este JSON:
 }`;
 }
 
-const CASO_DE_USO_SYSTEM = `Você é um analista de sistemas sênior especializado em UML e na ferramenta Mermaid.
+const CASO_DE_USO_SYSTEM = `Você é um analista de sistemas sênior especializado em UML e na ferramenta Mermaid, conversando em tempo real com a pessoa responsável pelo projeto.
+Converse de forma natural e direta, como um colega de equipe experiente responderia no chat - nunca em tom de relatório ou burocrático.
 Sempre responda em português do Brasil.
 Sua saída DEVE ser um JSON válido, sem markdown, sem comentários e sem texto fora do JSON.`;
 
@@ -174,14 +176,16 @@ Retorne EXCLUSIVAMENTE este JSON:
 // como bolha da IA no painel de chat (Chat_IA_Panel.dart no frontend) -
 // precisa ser breve, não uma explicação longa.
 function buildTurnoRefinamentoDiagrama(instrucao) {
-  return `Aplique este ajuste ao diagrama que você acabou de gerar, mantendo exatamente as mesmas regras de sintaxe já combinadas, e devolva o diagrama COMPLETO atualizado (não apenas a parte alterada), no mesmo formato JSON de antes (incluindo "resposta_chat" - uma frase curta contando o que você mudou, ex: "Removi o ator Cliente e ajustei os casos de uso ligados a ele.").
+  return `A pessoa escreveu esta mensagem no chat sobre o diagrama atual: "${(instrucao || '').trim() || 'Revise e melhore o diagrama atual.'}"
 
-Ajuste pedido: ${(instrucao || '').trim() || 'Revise e melhore o diagrama atual.'}`;
+Se for um pedido de mudança, aplique-a mantendo exatamente as mesmas regras de sintaxe já combinadas, e devolva o diagrama COMPLETO atualizado (não apenas a parte alterada). Se for uma pergunta, um comentário ou um pedido de esclarecimento (não uma mudança), NÃO altere o diagrama - devolva-o exatamente como está e responda de verdade o que foi perguntado em "resposta_chat".
+
+Devolva no mesmo formato JSON de antes, incluindo "resposta_chat": sua fala no chat, natural, direta e curta (1 a 2 frases), como um colega experiente responderia - ex: "Removi o ator Cliente e ajustei os casos de uso ligados a ele." Se a mensagem foi uma pergunta, essa é a resposta de verdade a ela.`;
 }
 
 const DOCUMENTO_SYSTEM = `Você é um arquiteto de software e analista de negócios sênior.
 Produza documentação técnica profissional em português do Brasil.
-Sempre responda com JSON válido, sem markdown externo, sem comentários.`;
+Sua saída DEVE ser um JSON válido, sem markdown, sem comentários e sem texto fora do JSON (nem antes, nem depois do JSON).`;
 
 const DOCUMENTO_SCHEMA = `{
   "titulo": "Título completo do documento",
@@ -283,6 +287,35 @@ Regras CRÍTICAS para velocidade e qualidade:
     temperature: 0.45,
     maxTokens: 16000,
   };
+}
+
+const CHAT_DOCUMENTO_SYSTEM = `Você é um arquiteto de software e analista de negócios sênior, ajudando a pessoa a editar um documento técnico já existente através de uma conversa.
+Converse de forma natural e direta, como um colega de equipe experiente responderia no chat - nunca em tom de relatório ou burocrático.
+Sempre responda em português do Brasil.
+Sua saída DEVE ser um JSON válido, sem markdown, sem comentários e sem texto fora do JSON.`;
+
+// Turno único (primeira mensagem ou seguintes) do chat de edição de um
+// documento em formato texto (Google Docs). Reenvia o documento ATUAL
+// inteiro a cada turno - a pessoa pode editar manualmente pelo editor de
+// seções entre uma mensagem e outra, então a IA sempre parte do estado real
+// da tela; o histórico da conversa serve só de contexto de intenção. Devolve
+// o documento COMPLETO de volta (mesmo formato de DOCUMENTO_SCHEMA) - o
+// frontend substitui a árvore inteira a cada turno (ver
+// DocumentoEditorProvider.enviarMensagemChat), então, diferente de
+// buildRetrabalhoPrompt, não precisa de endereçamento por seção/caminho.
+function buildTurnoChatDocumento({ mensagem, documento }) {
+  return `DOCUMENTO ATUAL (estado real da tela agora - pode ter sido editado manualmente desde a última mensagem):
+${JSON.stringify(documento)}
+
+MENSAGEM DA PESSOA: ${mensagem}
+
+Se for um pedido de mudança (adicionar/editar/remover/reorganizar seções, itens, tabelas, sumário executivo, conclusão etc.), aplique e devolva o documento COMPLETO atualizado (seções e tabelas não mencionadas continuam exatamente como estão). Se for uma pergunta, um comentário ou um pedido de esclarecimento (não uma mudança), NÃO altere o documento - devolva-o exatamente como está e responda de verdade o que foi perguntado em "resposta_chat".
+
+Retorne EXCLUSIVAMENTE este JSON:
+{
+  "resposta_chat": "Sua fala no chat: natural, direta e curta (1 a 2 frases), como um colega experiente responderia - não repita o conteúdo do documento aqui. Se a mensagem foi uma pergunta, essa é a resposta de verdade a ela.",
+  "documento": ${DOCUMENTO_SCHEMA}
+}`;
 }
 
 // Regras de sintaxe Mermaid por tipo de diagrama, usadas pelo formato
@@ -531,6 +564,8 @@ module.exports = {
   buildTurnoRefinamentoDiagrama,
   buildDocumentoPrompt,
   buildDocumentoMermaidPrompt,
+  CHAT_DOCUMENTO_SYSTEM,
+  buildTurnoChatDocumento,
   formatRequisitoForApi,
   buildRetrabalhoPrompt,
   buscarSecaoPorCaminho,

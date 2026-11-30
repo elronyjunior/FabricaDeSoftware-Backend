@@ -19,6 +19,8 @@ const tecnologiasProjetoController = require("./controllers/tecnologiasProjeto/t
 const testesController = require("./controllers/testes/testesController.js");
 const treinamentosController = require("./controllers/treinamentos/treinamentosController.js");
 const relatoriosController = require("./controllers/Relatorios/relatoriosController.js");
+const codigoController = require("./controllers/codigo/codigoController.js");
+const githubController = require("./controllers/github/githubController.js");
 
 
 const app = express();
@@ -26,8 +28,11 @@ const app = express();
 // Configurando CORS
 app.use(cors());
 
-// Middleware para processar JSON
-app.use(express.json());
+// Middleware para processar JSON. O padrão do Express é 100 KB, pouco para o
+// documento "Código-Fonte" (o conteudo_json leva o código de todos os
+// arquivos gerados) e para conversas longas com a IA.
+const LIMITE_JSON = process.env.LIMITE_JSON || "10mb";
+app.use(express.json({ limit: LIMITE_JSON }));
 
 // Rotas de autenticação
 app.post("/api/auth/login", authController.login);
@@ -171,7 +176,24 @@ app.post("/api/ai/refinar-diagrama-caso-uso", authenticateToken, require("./cont
 app.post("/api/ai/gerar-documento", authenticateToken, require("./controllers/aiController/aiController").gerarDocumentoIA);
 app.get("/api/ai/gerar-documento/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
 app.post("/api/ai/retrabalhar-secoes", authenticateToken, require("./controllers/aiController/aiController").retrabalharSecoes);
+app.post("/api/ai/chat-documento", authenticateToken, require("./controllers/aiController/aiController").chatDocumento);
 app.get("/api/ai/retrabalhar-secoes/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
+
+// --- GERAÇÃO DE CÓDIGO COM IA (em camadas) ---
+app.get("/api/ai/gerar-codigo/contexto/:projetoId", authenticateToken, codigoController.contexto);
+app.post("/api/ai/gerar-codigo", authenticateToken, codigoController.gerar);
+app.get("/api/ai/gerar-codigo/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
+
+// --- GITHUB (OAuth por usuário + publicação do código gerado) ---
+app.get("/api/github/status", authenticateToken, githubController.status);
+app.post("/api/github/oauth/iniciar", authenticateToken, githubController.iniciarOAuth);
+// O callback NÃO usa authenticateToken: quem chama é o navegador, redirecionado
+// pelo GitHub, sem o header Authorization. A proteção é o "state" de uso único
+// gerado em /oauth/iniciar e preso ao usuário autenticado.
+app.get("/api/github/oauth/callback", githubController.callbackOAuth);
+app.delete("/api/github/conexao", authenticateToken, githubController.desconectar);
+app.get("/api/github/repositorios", authenticateToken, githubController.listarRepositorios);
+app.post("/api/documentos/:id/publicar-github", authenticateToken, githubController.publicarDocumento);
 
 // Rota Relatorio
 app.get("/api/relatorios/dashboard", authenticateToken, relatoriosController.getDashboardStats);
@@ -201,5 +223,17 @@ app.get("/api/treinamentos/instrutor/:nomeInstrutor", authenticateToken, treinam
 app.get("/api/treinamentos/:id", authenticateToken, treinamentosController.show);
 app.put("/api/treinamentos/:id", authenticateToken, treinamentosController.update);
 app.delete("/api/treinamentos/:id", authenticateToken, treinamentosController.delete); // Esta captura qualquer coisa que sobrou
+
+// Erros do leitor de JSON viram resposta JSON (em vez da página HTML padrão
+// do Express), para o app conseguir mostrar a mensagem.
+app.use((err, req, res, next) => {
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ message: `Conteúdo grande demais (limite de ${LIMITE_JSON}).` });
+  }
+  if (err && err.type === "entity.parse.failed") {
+    return res.status(400).json({ message: "JSON inválido no corpo da requisição." });
+  }
+  return next(err);
+});
 
 module.exports = app;

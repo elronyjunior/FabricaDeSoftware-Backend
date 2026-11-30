@@ -1,0 +1,350 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fabrica de Software TEGRA - 08 Workers de IA (visao de futuro). Fila Amazon
+  SQS com fila de mensagens mortas e, quando o codigo do worker existir, um
+  servico ECS Fargate que consome a fila e escala de 0 a N pelo tamanho dela.
+  A API so enfileira o pedido e responde na hora; geracao de codigo, refatoracao
+  e diagramas rodam em segundo plano, sem timeout no load balancer/CloudFront.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Identificacao}
+        Parameters: [Projeto, Ambiente]
+      - Label: {default: Fila}
+        Parameters: [TempoVisibilidadeSegundos, TentativasAntesDaDlq]
+      - Label: {default: Workers}
+        Parameters: [WorkersAtivos, TagImagem, ComandoWorker, Cpu, Memoria, MaximoWorkers, ModeloClaude, PapelExistenteArn]
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: fabrica-software
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+  Ambiente:
+    Type: String
+    Default: producao
+    AllowedValues: [producao, homologacao, testes]
+  TempoVisibilidadeSegundos:
+    Type: Number
+    Default: 900
+    MinValue: 60
+    MaxValue: 43200
+    Description: Tempo maximo que um worker tem para concluir uma tarefa antes dela voltar para a fila.
+  TentativasAntesDaDlq:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 10
+  WorkersAtivos:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Deixe false ate o worker (ex. worker.js) existir no backend; so a fila e criada.
+  TagImagem:
+    Type: String
+    Default: ''
+    Description: Tag da imagem no ECR (a mesma da API). Obrigatoria quando WorkersAtivos=true.
+  ComandoWorker:
+    Type: CommaDelimitedList
+    Default: 'node,worker.js'
+    Description: Comando do conteiner do worker, separado por virgulas.
+  Cpu:
+    Type: Number
+    Default: 1024
+    AllowedValues: [512, 1024, 2048, 4096]
+  Memoria:
+    Type: Number
+    Default: 2048
+    AllowedValues: [1024, 2048, 3072, 4096, 8192]
+  MaximoWorkers:
+    Type: Number
+    Default: 4
+    MinValue: 1
+  ModeloClaude:
+    Type: String
+    Default: claude-sonnet-5-5
+
+  PapelExistenteArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Vazio em contas normais. Em contas sem permissao para criar papeis IAM
+      (ex. AWS Academy Learner Lab), o ARN do papel pronto (LabRole).
+
+Conditions:
+  ComWorkers: !Equals [!Ref WorkersAtivos, 'true']
+  CriarPapeis: !Equals [!Ref PapelExistenteArn, '']
+  ComWorkersECriarPapeis: !And [!Condition ComWorkers, !Condition CriarPapeis]
+
+Rules:
+  TagObrigatoriaComWorkers:
+    RuleCondition: !Equals [!Ref WorkersAtivos, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref TagImagem, '']]
+        AssertDescription: Informe TagImagem quando WorkersAtivos=true.
+
+Resources:
+  # ---------------------------------------------------------------- Filas
+  FilaMortas:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${Projeto}-${Ambiente}-ia-dlq'
+      MessageRetentionPeriod: 1209600     # 14 dias para investigar falhas
+      SqsManagedSseEnabled: true
+
+  FilaIa:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${Projeto}-${Ambiente}-ia'
+      VisibilityTimeout: !Ref TempoVisibilidadeSegundos
+      MessageRetentionPeriod: 345600      # 4 dias
+      ReceiveMessageWaitTimeSeconds: 20   # long polling: menos chamadas vazias
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FilaMortas.Arn
+        maxReceiveCount: !Ref TentativasAntesDaDlq
+
+  # A API (papel da tarefa da stack 05) ganha permissao para enfileirar.
+  PermissaoApiEnfileirar:
+    Type: AWS::IAM::RolePolicy
+    Condition: CriarPapeis
+    Properties:
+      RoleName: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelTarefaNome'}
+      PolicyName: enfileirar-tarefas-ia
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [sqs:SendMessage, sqs:GetQueueAttributes, sqs:GetQueueUrl]
+            Resource: !GetAtt FilaIa.Arn
+
+  AlarmeMensagensMortas:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${Projeto}-${Ambiente}-ia-falhas'
+      AlarmDescription: Tarefas de IA falharam todas as tentativas e foram para a DLQ.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: !GetAtt FilaMortas.QueueName}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  # ---------------------------------------------------------------- Workers (opcional)
+  GrupoLogsWorker:
+    Type: AWS::Logs::LogGroup
+    Condition: ComWorkers
+    Properties:
+      LogGroupName: !Sub '/ecs/${Projeto}-${Ambiente}/worker-ia'
+      RetentionInDays: 30
+
+  PapelTarefaWorker:
+    Type: AWS::IAM::Role
+    Condition: ComWorkersECriarPapeis
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: consumir-fila-ia
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:ChangeMessageVisibility
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt FilaIa.Arn
+
+  DefinicaoTarefaWorker:
+    Type: AWS::ECS::TaskDefinition
+    Condition: ComWorkers
+    Properties:
+      Family: !Sub '${Projeto}-${Ambiente}-worker-ia'
+      Cpu: !Ref Cpu
+      Memory: !Ref Memoria
+      NetworkMode: awsvpc
+      RequiresCompatibilities: [FARGATE]
+      RuntimePlatform: {OperatingSystemFamily: LINUX, CpuArchitecture: X86_64}
+      # Reaproveita o papel de execucao da API (baixar imagem, logs, segredos).
+      ExecutionRoleArn: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-PapelExecucaoArn'}
+      TaskRoleArn: !If [CriarPapeis, !GetAtt PapelTarefaWorker.Arn, !Ref PapelExistenteArn]
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Sub
+            - '${Uri}:${TagImagem}'
+            - Uri: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-RepositorioUri'}
+          Essential: true
+          Command: !Ref ComandoWorker
+          # Encerramento gracioso: ao escalar para baixo o worker recebe SIGTERM
+          # e tem ate 120 s para terminar a tarefa atual.
+          StopTimeout: 120
+          Environment:
+            - {Name: NODE_ENV, Value: production}
+            - {Name: FILA_IA_URL, Value: !Ref FilaIa}
+            - Name: DB_HOST
+              Value: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-BancoHost'}
+            - Name: DB_PORT
+              Value: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-BancoPorta'}
+            - Name: DB_NAME
+              Value: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-BancoNome'}
+            - {Name: PGSSLMODE, Value: no-verify}
+            - {Name: CLAUDE_MODEL, Value: !Ref ModeloClaude}
+          Secrets:
+            - Name: DB_USER
+              ValueFrom: !Sub
+                - '${Arn}:username::'
+                - Arn: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SegredoBancoArn'}
+            - Name: DB_PASSWORD
+              ValueFrom: !Sub
+                - '${Arn}:password::'
+                - Arn: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SegredoBancoArn'}
+            - Name: Claude_API
+              ValueFrom: !Sub
+                - '${Arn}:Claude_API::'
+                - Arn: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SegredosAppArn'}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref GrupoLogsWorker
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+  ServicoWorker:
+    Type: AWS::ECS::Service
+    Condition: ComWorkers
+    Properties:
+      ServiceName: worker-ia
+      Cluster: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-Cluster'}
+      TaskDefinition: !Ref DefinicaoTarefaWorker
+      DesiredCount: 0
+      # Workers toleram interrupcao (a mensagem volta para a fila), entao o
+      # Fargate Spot reduz bastante o custo.
+      CapacityProviderStrategy:
+        - {CapacityProvider: FARGATE_SPOT, Weight: 3}
+        - {CapacityProvider: FARGATE, Weight: 1, Base: 0}
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Split [',', !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SubredesApp'}]
+          SecurityGroups:
+            - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SgWorker'}
+
+  AlvoEscalaWorker:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Condition: ComWorkers
+    Properties:
+      ServiceNamespace: ecs
+      ScalableDimension: ecs:service:DesiredCount
+      ResourceId: !Sub
+        - 'service/${Cluster}/${ServicoWorker.Name}'
+        - Cluster: !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-Cluster'}
+      MinCapacity: 0
+      MaxCapacity: !Ref MaximoWorkers
+
+  # Fila com mensagens -> +1 worker (+2 se tiver 10 ou mais esperando).
+  PoliticaAumentar:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: ComWorkers
+    Properties:
+      PolicyName: !Sub '${Projeto}-${Ambiente}-worker-aumentar'
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref AlvoEscalaWorker
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - {MetricIntervalLowerBound: 0, MetricIntervalUpperBound: 9, ScalingAdjustment: 1}
+          - {MetricIntervalLowerBound: 9, ScalingAdjustment: 2}
+
+  AlarmeFilaComMensagens:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ComWorkers
+    Properties:
+      AlarmName: !Sub '${Projeto}-${Ambiente}-ia-fila-com-mensagens'
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - {Name: QueueName, Value: !GetAtt FilaIa.QueueName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref PoliticaAumentar]
+
+  # Nada esperando E nada em processamento por 10 min -> zera os workers.
+  PoliticaZerar:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: ComWorkers
+    Properties:
+      PolicyName: !Sub '${Projeto}-${Ambiente}-worker-zerar'
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref AlvoEscalaWorker
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ExactCapacity
+        Cooldown: 300
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - {MetricIntervalUpperBound: 0, ScalingAdjustment: 0}
+
+  AlarmeFilaVazia:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ComWorkers
+    Properties:
+      AlarmName: !Sub '${Projeto}-${Ambiente}-ia-fila-vazia'
+      EvaluationPeriods: 10
+      Threshold: 0
+      ComparisonOperator: LessThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref PoliticaZerar]
+      Metrics:
+        - Id: esperando
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesVisible
+              Dimensions:
+                - {Name: QueueName, Value: !GetAtt FilaIa.QueueName}
+            Period: 60
+            Stat: Maximum
+        - Id: processando
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/SQS
+              MetricName: ApproximateNumberOfMessagesNotVisible
+              Dimensions:
+                - {Name: QueueName, Value: !GetAtt FilaIa.QueueName}
+            Period: 60
+            Stat: Maximum
+        - Id: total
+          Expression: esperando + processando
+          Label: Mensagens na fila (esperando + em processamento)
+          ReturnData: true
+
+Outputs:
+  UrlFilaIa:
+    Description: Passe em UrlFilaIa na stack 05 para a API conhecer a fila.
+    Value: !Ref FilaIa
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-FilaIaUrl'}
+  ArnFilaIa:
+    Value: !GetAtt FilaIa.Arn
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-FilaIaArn'}
+  ArnFilaMortas:
+    Value: !GetAtt FilaMortas.Arn

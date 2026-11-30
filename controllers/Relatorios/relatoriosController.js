@@ -16,10 +16,12 @@ exports.getDashboardStats = async (req, res) => {
     `);
 
     // 3. Top 5 Projetos mais Caros (Orçamento)
+    // NULLS LAST: sem isso, o Postgres ordena DESC com NULLS FIRST por padrão,
+    // então projetos sem orçamento apareciam antes dos mais caros no "top 5".
     const topProjetosCaros = await pool.query(`
-      SELECT nome_projeto, orcamento_estimado 
-      FROM projetos 
-      ORDER BY orcamento_estimado DESC 
+      SELECT nome_projeto, orcamento_estimado
+      FROM projetos
+      ORDER BY orcamento_estimado DESC NULLS LAST
       LIMIT 5
     `);
 
@@ -34,7 +36,7 @@ exports.getDashboardStats = async (req, res) => {
       FROM projetos p
       INNER JOIN recursos_projeto rp ON p.id = rp.projeto_id
       GROUP BY p.nome_projeto
-      ORDER BY custo_recursos_atual DESC
+      ORDER BY custo_recursos_atual DESC NULLS LAST
       LIMIT 5
     `);
 

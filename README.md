@@ -77,7 +77,7 @@ A **Fábrica de Software** centraliza esse ciclo numa única plataforma e usa IA
 | Framework HTTP | Express | 5 |
 | Banco de dados | PostgreSQL (`pg` / node-postgres) | 16 no CI |
 | Autenticação | JSON Web Token (`jsonwebtoken`), Firebase Admin (login com Google) | — |
-| IA | Anthropic Claude (`@anthropic-ai/sdk`) | modelo padrão `claude-sonnet-4-5` |
+| IA | Anthropic Claude (`@anthropic-ai/sdk`) | modelo padrão `claude-sonnet-5-5` |
 | Google | `googleapis` (Docs, Drive, Sheets) | — |
 | Diagramas | mermaid.ink (renderiza Mermaid em PNG) | — |
 | Testes | Jest + Supertest | Jest 30 |
@@ -394,7 +394,7 @@ Todas começam com `/api` e, exceto as de autenticação, exigem `Authorization:
 | Cadastros | `/tecnologias`, `/requisitos`, `/contribuidores`, `/recursos` |
 | Documentos | `GET/POST /documentos`, `GET /documentos/projeto/:projetoId`, `GET/PUT /documentos/:id/conteudo`, `POST /documentos/diagrama-mermaid` |
 | IA | `POST /ai/gerar-requisitos`, `/ai/chat-requisitos`, `/ai/gerar-diagrama-caso-uso`, `/ai/refinar-diagrama-caso-uso`, `/ai/estimar-orcamento`, `/ai/gerar-documento`, `/ai/retrabalhar-secoes`, `/ai/chat-documento`, `/ai/gerar-codigo` + `GET .../status/:jobId` |
-| GitHub | `GET /github/status`, `POST /github/oauth/iniciar`, `GET /github/oauth/callback`, `DELETE /github/conexao`, `POST /documentos/:id/publicar-github` |
+| GitHub | `GET /github/status`, `GET /github/repositorios`, `POST /github/oauth/iniciar`, `GET /github/oauth/callback`, `DELETE /github/conexao`, `POST /documentos/:id/publicar-github` |
 | Treinamentos | `/treinamentos`, `GET /treinamentos/:id/presenca`, `PUT /treinamentos/presenca/lote`, alunos e dias da planilha |
 | Testes | `/testes`, `GET /testes/projeto/:projeto_id` |
 | Relatórios e logs | `GET /relatorios/dashboard`, `/logs` |
@@ -417,16 +417,19 @@ Todas começam com `/api` e, exceto as de autenticação, exigem `Authorization:
 
 ## 14. Geração de código com IA e publicação no GitHub
 
-O backend gera o código-fonte de um projeto **em camadas** (a IA planeja os arquivos e escreve cada camada vendo o código real das anteriores) a partir dos requisitos, das tecnologias do projeto e dos documentos já gerados (API, Modelagem, Arquitetura, Casos de Uso, Código). O resultado é salvo como um documento do tipo `Código-Fonte` e pode ser publicado num repositório novo do GitHub de quem publicou.
+O backend gera o código-fonte de um projeto **em camadas** (a IA planeja os arquivos e escreve cada camada vendo o código real das anteriores) a partir dos requisitos, das tecnologias do projeto e dos documentos já gerados (API, Modelagem, Arquitetura, Casos de Uso, Código). O resultado é salvo como um documento do tipo `Código-Fonte`. Já no pedido de geração dá para escolher onde o código vai ficar: só no sistema, num **repositório novo** da conta GitHub conectada ou numa **branch nova** (`fabrica-de-software/codigo-AAAAMMDD-HHMMSS`) de um repositório existente dessa conta. O destino é validado antes da IA começar, para não gastar tokens com um destino inválido. Também dá para publicar depois, a partir do documento.
+
+Durante a escrita, a IA recebe só um resumo dos arquivos já gerados (exports e assinaturas) e pode pedir o conteúdo completo por ferramentas (`listar_arquivos`, `ler_arquivo`, `buscar_no_codigo`), com teto de 3 rodadas por arquivo. O system prompt e a parte fixa do contexto vão com *prompt caching*, e o gasto de tokens da geração fica salvo no documento (`uso_ia`).
 
 | Rota | O que faz |
 | --- | --- |
 | `GET /api/ai/gerar-codigo/contexto/:projetoId` | Stack, documentos-fonte e nº de requisitos que serão usados |
-| `POST /api/ai/gerar-codigo` | Inicia a geração (job assíncrono, responde `202 { jobId }`; `409` se o projeto já tem uma geração em andamento) |
+| `POST /api/ai/gerar-codigo` | Inicia a geração (job assíncrono, responde `202 { jobId }`; `409` se o projeto já tem uma geração em andamento). Aceita `repositorio`: `{ tipo: 'novo', nome, privado? }` ou `{ tipo: 'existente', nome_completo: 'dono/repo' }` |
 | `GET /api/ai/gerar-codigo/status/:jobId` | Progresso (`stage`, `progress`) e resultado |
 | `GET /api/github/status` | A conta GitHub do usuário está conectada? |
 | `POST /api/github/oauth/iniciar` | Devolve a URL de autorização do GitHub |
 | `GET /api/github/oauth/callback` | Retorno do OAuth (aberto pelo navegador, protegido pelo `state`) |
+| `GET /api/github/repositorios` | Repositórios da conta conectada em que ela pode escrever |
 | `DELETE /api/github/conexao` | Desconecta o GitHub |
 | `POST /api/documentos/:id/publicar-github` | Cria o repositório e envia todos os arquivos num único commit |
 
@@ -444,6 +447,8 @@ O código gerado **nunca é executado** no servidor e é sempre um ponto de part
 | `CODEGEN_MAX_CAMADAS` | `6` | Máximo de camadas (teto 10) |
 | `CODEGEN_CONCORRENCIA` | `4` | Arquivos gerados ao mesmo tempo dentro de uma camada (teto 8); valores altos aceleram, mas aumentam o risco de rate limit (429) |
 | `CLAUDE_MODEL_CODEGEN` | `CLAUDE_MODEL` | Modelo usado só para escrever os arquivos (o planejamento usa `CLAUDE_MODEL`) |
+| `CLAUDE_ESFORCO` | `low` | Quanto o modelo pensa antes de responder (`low`, `medium`, `high`, `xhigh`, `max`); vale para todas as chamadas de IA. Mais alto gasta mais tokens de saída |
+| `LIMITE_JSON` | `10mb` | Tamanho máximo do corpo JSON aceito pela API (o documento de código leva todos os arquivos) |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | Credenciais do OAuth App do GitHub |
 | `GITHUB_TOKEN_ENC_KEY` | — | Chave AES-256 (32 bytes em base64) que cifra o token do GitHub no banco |
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://localhost:<PORT>/api/github/oauth/callback` | Callback registrado no OAuth App |
