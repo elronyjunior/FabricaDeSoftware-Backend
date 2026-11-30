@@ -1,0 +1,151 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fabrica de Software TEGRA - 02 Banco. Amazon RDS for PostgreSQL gerenciado,
+  criptografado, com backup automatico, Multi-AZ opcional e credencial mestre
+  gerada e guardada no AWS Secrets Manager.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Identificacao}
+        Parameters: [Projeto, Ambiente]
+      - Label: {default: Banco de dados}
+        Parameters: [VersaoPostgres, ClasseInstancia, ArmazenamentoGb, ArmazenamentoMaximoGb, MultiAz, RetencaoBackupDias, NomeBanco, UsuarioMestre]
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: fabrica-software
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+  Ambiente:
+    Type: String
+    Default: producao
+    AllowedValues: [producao, homologacao, testes]
+  VersaoPostgres:
+    Type: String
+    Default: '16'
+    AllowedValues: ['15', '16', '17']
+    Description: Versao principal; o RDS escolhe a versao menor padrao e aplica as atualizacoes menores.
+  ClasseInstancia:
+    Type: String
+    Default: db.t4g.small
+    AllowedValues: [db.t4g.micro, db.t4g.small, db.t4g.medium, db.m7g.large, db.m7g.xlarge]
+  ArmazenamentoGb:
+    Type: Number
+    Default: 20
+    MinValue: 20
+  ArmazenamentoMaximoGb:
+    Type: Number
+    Default: 100
+    Description: Teto do auto-crescimento do disco (storage autoscaling).
+  MultiAz:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: true = replica sincrona em outra zona com failover automatico (recomendado em producao).
+  RetencaoBackupDias:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 35
+    Description: Dias de backup automatico com restauracao ponto-no-tempo (define o RPO).
+  NomeBanco:
+    Type: String
+    Default: fabrica_software
+    AllowedPattern: '^[a-z][a-z0-9_]{2,62}$'
+  UsuarioMestre:
+    Type: String
+    Default: fabrica_admin
+    AllowedPattern: '^[a-z][a-z0-9_]{2,15}$'
+
+Conditions:
+  EhProducao: !Equals [!Ref Ambiente, producao]
+
+Resources:
+  # Credencial mestre gerada pela AWS - ninguem precisa digitar ou ver a senha.
+  # Sem rotacao automatica de proposito: a API le o segredo ao iniciar a tarefa,
+  # entao uma rotacao exige reiniciar o servico (ver README).
+  SegredoBanco:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${Projeto}/${Ambiente}/banco'
+      Description: Usuario e senha mestre do RDS PostgreSQL
+      GenerateSecretString:
+        SecretStringTemplate: !Sub '{"username": "${UsuarioMestre}"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludeCharacters: '"@/\ ''`'
+
+  GrupoSubredes:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub 'Subredes de dados ${Projeto}-${Ambiente}'
+      SubnetIds: !Split [',', !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SubredesDados'}]
+
+  GrupoParametros:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: !Sub 'Parametros PostgreSQL ${Projeto}-${Ambiente}'
+      Family: !Sub 'postgres${VersaoPostgres}'
+      Parameters:
+        rds.force_ssl: '1'                    # recusa conexoes sem TLS
+        log_min_duration_statement: '1000'    # registra consultas acima de 1 s
+
+  Banco:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBInstanceIdentifier: !Sub '${Projeto}-${Ambiente}'
+      Engine: postgres
+      EngineVersion: !Ref VersaoPostgres
+      AutoMinorVersionUpgrade: true
+      DBInstanceClass: !Ref ClasseInstancia
+      DBName: !Ref NomeBanco
+      MasterUsername: !Sub '{{resolve:secretsmanager:${SegredoBanco}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${SegredoBanco}:SecretString:password}}'
+      AllocatedStorage: !Ref ArmazenamentoGb
+      MaxAllocatedStorage: !Ref ArmazenamentoMaximoGb
+      StorageType: gp3
+      StorageEncrypted: true
+      MultiAZ: !Ref MultiAz
+      DBSubnetGroupName: !Ref GrupoSubredes
+      DBParameterGroupName: !Ref GrupoParametros
+      VPCSecurityGroups:
+        - !ImportValue {'Fn::Sub': '${Projeto}-${Ambiente}-SgBanco'}
+      PubliclyAccessible: false
+      BackupRetentionPeriod: !Ref RetencaoBackupDias
+      PreferredBackupWindow: '06:00-07:00'             # 03h-04h em Brasilia
+      PreferredMaintenanceWindow: 'sun:07:30-sun:08:30' # domingo 04h30 em Brasilia
+      CopyTagsToSnapshot: true
+      DeletionProtection: !If [EhProducao, true, false]
+      EnableCloudwatchLogsExports: [postgresql, upgrade]
+      Tags:
+        - {Key: Name, Value: !Sub '${Projeto}-${Ambiente}-postgres'}
+
+  # Acrescenta host/porta/banco ao segredo, para ferramentas que leem tudo dele.
+  VinculoSegredoBanco:
+    Type: AWS::SecretsManager::SecretTargetAttachment
+    Properties:
+      SecretId: !Ref SegredoBanco
+      TargetId: !Ref Banco
+      TargetType: AWS::RDS::DBInstance
+
+Outputs:
+  EnderecoBanco:
+    Value: !GetAtt Banco.Endpoint.Address
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-BancoHost'}
+  PortaBanco:
+    Value: !GetAtt Banco.Endpoint.Port
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-BancoPorta'}
+  NomeBanco:
+    Value: !Ref NomeBanco
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-BancoNome'}
+  SegredoBancoArn:
+    Value: !Ref SegredoBanco
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-SegredoBancoArn'}
+  InstanciaBanco:
+    Value: !Ref Banco
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-BancoInstancia'}

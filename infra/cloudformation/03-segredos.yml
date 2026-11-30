@@ -1,0 +1,65 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fabrica de Software TEGRA - 03 Segredos. Chaves da aplicacao no AWS Secrets
+  Manager, injetadas no conteiner em tempo de execucao (nada fica no codigo,
+  na imagem Docker ou no GitHub).
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: fabrica-software
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+  Ambiente:
+    Type: String
+    Default: producao
+    AllowedValues: [producao, homologacao, testes]
+
+Resources:
+  # Gerado pela AWS: 64 caracteres aleatorios para assinar os tokens JWT.
+  SegredoJwt:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${Projeto}/${Ambiente}/jwt'
+      Description: JWT_SECRET da API
+      GenerateSecretString:
+        SecretStringTemplate: '{}'
+        GenerateStringKey: JWT_SECRET
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  # Chaves de servicos externos. A stack cria o segredo com valores PREENCHER;
+  # os valores reais sao gravados depois, fora do CloudFormation (ver README).
+  # Atualizacoes futuras da stack NAO sobrescrevem o que foi preenchido, a nao
+  # ser que este SecretString seja alterado no template.
+  SegredosApp:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub '${Projeto}/${Ambiente}/app'
+      Description: Chaves externas da API (Claude, Firebase, Google, GitHub)
+      SecretString: >-
+        {
+        "Claude_API": "PREENCHER",
+        "FIREBASE_PROJECT_ID": "PREENCHER",
+        "FIREBASE_CLIENT_EMAIL": "PREENCHER",
+        "FIREBASE_PRIVATE_KEY": "PREENCHER",
+        "FIREBASE_PRIVATE_KEY_ID": "PREENCHER",
+        "FIREBASE_CLIENT_ID": "PREENCHER",
+        "FIREBASE_CLIENT_X509_CERT_URL": "PREENCHER",
+        "GOOGLE_OAUTH_CLIENT_JSON": "PREENCHER",
+        "GOOGLE_API_TOKEN_JSON": "PREENCHER",
+        "GITHUB_CLIENT_ID": "PREENCHER",
+        "GITHUB_CLIENT_SECRET": "PREENCHER",
+        "GITHUB_TOKEN_ENC_KEY": "PREENCHER"
+        }
+
+Outputs:
+  SegredoJwtArn:
+    Value: !Ref SegredoJwt
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-SegredoJwtArn'}
+  SegredosAppArn:
+    Value: !Ref SegredosApp
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-SegredosAppArn'}

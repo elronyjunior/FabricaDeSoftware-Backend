@@ -1,0 +1,61 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Fabrica de Software TEGRA - 04 ECR. Repositorio privado das imagens Docker da
+  API, com varredura de vulnerabilidades e limpeza automatica de imagens antigas.
+  Fica numa stack propria porque a imagem precisa existir antes do servico ECS.
+
+Parameters:
+  Projeto:
+    Type: String
+    Default: fabrica-software
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
+  Ambiente:
+    Type: String
+    Default: producao
+    AllowedValues: [producao, homologacao, testes]
+  ImagensMantidas:
+    Type: Number
+    Default: 30
+    Description: Quantas imagens com tag manter (as mais antigas sao apagadas).
+
+Resources:
+  RepositorioApi:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Sub '${Projeto}-api-${Ambiente}'
+      ImageTagMutability: IMMUTABLE        # cada deploy usa a tag do commit; nada e sobrescrito
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: !Sub |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Remove imagens sem tag apos 7 dias",
+                "selection": {"tagStatus": "untagged", "countType": "sinceImagePushed", "countUnit": "days", "countNumber": 7},
+                "action": {"type": "expire"}
+              },
+              {
+                "rulePriority": 2,
+                "description": "Mantem so as ultimas ${ImagensMantidas} imagens",
+                "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": ${ImagensMantidas}},
+                "action": {"type": "expire"}
+              }
+            ]
+          }
+
+Outputs:
+  RepositorioUri:
+    Value: !GetAtt RepositorioApi.RepositoryUri
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-RepositorioUri'}
+  RepositorioArn:
+    Value: !GetAtt RepositorioApi.Arn
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-RepositorioArn'}
+  RepositorioNome:
+    Value: !Ref RepositorioApi
+    Export: {Name: !Sub '${Projeto}-${Ambiente}-RepositorioNome'}
