@@ -67,12 +67,17 @@ exports.delete = async (req, res) => {
   try {
     const { id } = req.params;
     const result = await pool.query("DELETE FROM requisitos WHERE id = $1 RETURNING *", [id]);
-    
+
     if (result.rows.length === 0) {
       return res.status(404).json({ message: "Requisito não encontrado" });
     }
     res.json({ message: "Requisito deletado com sucesso" });
   } catch (error) {
+    // Tratamento de erro para FK (violação de chave estrangeira) - mesmo tratamento
+    // já usado em tecnologiasController.delete para o mesmo tipo de relação.
+    if (error.code === '23503') {
+      return res.status(409).json({ message: "Não é possível excluir. O requisito está associado a um projeto." });
+    }
     res.status(500).json({ error: error.message });
   }
 };

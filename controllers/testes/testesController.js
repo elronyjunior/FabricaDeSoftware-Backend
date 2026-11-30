@@ -22,7 +22,7 @@ exports.store = async (req, res) => {
     
     // Validação básica no Backend
     if (!projeto_id || projeto_id == 0) {
-        throw new Error("ID do projeto inválido ou não informado.");
+        return res.status(400).json({ error: "ID do projeto inválido ou não informado." });
     }
 
     const statusFinal = situacao || 'pendente'; 

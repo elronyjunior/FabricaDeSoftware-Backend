@@ -2,6 +2,7 @@
 const googleDocsService = require("../../service/googleDocsService");
 const { validarConteudoDocumento } = require("../../service/documentos/validarConteudoDocumento");
 const { salvarDocumentoMermaid } = require("../../service/documentos/salvarDocumentoMermaid");
+const { extrairIdDoDrive } = require("../../service/documentos/linkDoDrive");
 
 // Colunas usadas nas listagens: exclui conteudo_json (pode ser um JSON grande
 // por documento) e expõe só se existe conteúdo editável, para não pesar o
@@ -74,12 +75,11 @@ exports.delete = async (req, res) => {
       return res.status(404).json({ message: "Documento não encontrado" });
     }
 
-    // 2. Tentar extrair o ID do Google Drive a partir do Link
-    // Links normais: https://docs.google.com/document/d/ID_DO_ARQUIVO/edit
-    const match = doc.arquivo_url.match(/\/d\/([a-zA-Z0-9-_]+)/);
-    
-    if (match && match[1]) {
-      const googleFileId = match[1];
+    // 2. Tentar extrair o ID do Google Drive a partir do Link (só links do
+    // Google contam - ver service/documentos/linkDoDrive.js)
+    const googleFileId = extrairIdDoDrive(doc.arquivo_url);
+
+    if (googleFileId) {
       console.log(`Tentando apagar arquivo do Drive ID: ${googleFileId}`);
       await googleDocsService.deletarArquivo(googleFileId);
     }
