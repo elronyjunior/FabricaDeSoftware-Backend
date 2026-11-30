@@ -16,6 +16,16 @@ describe('parseJsonFromAi', () => {
     expect(resultado).toEqual({ a: 1 });
   });
 
+  it('ignora texto depois do JSON (ex: nota explicativa da IA)', () => {
+    const resultado = parseJsonFromAi('{"orcamento_estimado": 15000, "complexidade": "media"}\n\nNota: esta é uma estimativa preliminar.');
+    expect(resultado).toEqual({ orcamento_estimado: 15000, complexidade: 'media' });
+  });
+
+  it('ignora texto depois de um array JSON', () => {
+    const resultado = parseJsonFromAi('[{"a": 1}, {"a": 2}]\nObservação: ordenado por prioridade.');
+    expect(resultado).toEqual([{ a: 1 }, { a: 2 }]);
+  });
+
   it('escapa quebras de linha literais dentro de strings', () => {
     const resultado = parseJsonFromAi('{"descricao": "linha 1\nlinha 2"}');
     expect(resultado.descricao).toBe('linha 1\nlinha 2');

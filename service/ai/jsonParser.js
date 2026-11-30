@@ -69,6 +69,42 @@ function repairTruncatedJson(text) {
   return s;
 }
 
+/**
+ * Corta qualquer texto que a IA escreveu DEPOIS do JSON (ex: uma nota
+ * explicativa após o "}" de fechamento) - a IA geralmente fecha
+ * corretamente o objeto/array, só nem sempre segue à risca a instrução de
+ * "nada fora do JSON". Sem isso, um JSON perfeitamente válido seguido de
+ * texto vira "Unexpected non-whitespace character after JSON" no
+ * JSON.parse. Se o bloco nunca fecha (resposta truncada por max_tokens),
+ * devolve o texto sem alteração - repairTruncatedJson cuida desse caso.
+ */
+function truncarAposFechamentoBalanceado(text) {
+  let depth = 0;
+  let inString = false;
+  let escape = false;
+  let started = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) { escape = false; continue; }
+    if (ch === '\\' && inString) { escape = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+
+    if (ch === '{' || ch === '[') {
+      depth += 1;
+      started = true;
+    } else if (ch === '}' || ch === ']') {
+      depth -= 1;
+      if (started && depth === 0) {
+        return text.slice(0, i + 1);
+      }
+    }
+  }
+
+  return text;
+}
+
 function parseJsonFromAi(content) {
   console.time('⚙️ Tempo total de parsing e limpeza do JSON');
   if (!content || typeof content !== 'string') {
@@ -88,6 +124,7 @@ function parseJsonFromAi(content) {
 
   if (start > 0) cleaned = cleaned.slice(start);
 
+  cleaned = truncarAposFechamentoBalanceado(cleaned);
   cleaned = sanitizeJsonNewlines(cleaned);
 
   try {
@@ -115,4 +152,4 @@ function parseJsonFromAi(content) {
   }
 }
 
-module.exports = { parseJsonFromAi };
+module.exports = { parseJsonFromAi, truncarAposFechamentoBalanceado };

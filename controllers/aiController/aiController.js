@@ -4,8 +4,10 @@ const { chatJson, chatJsonConversation } = require('../../service/ai/claudeServi
 const { renderMermaidToPng } = require('../../service/ai/mermaidRenderService');
 const { createJob, updateJob, getJob } = require('../../service/ai/jobStore');
 const { createSession, getSession, appendTurns } = require('../../service/ai/chatSessionStore');
+const { mensagemDeErroIa } = require('../../service/ai/errosIa');
 const { validarSecao } = require('../../service/documentos/validarConteudoDocumento');
 const { salvarDocumentoMermaid } = require('../../service/documentos/salvarDocumentoMermaid');
+const { buscarRequisitosDoProjeto } = require('../../service/projetos/requisitosDoProjeto');
 const {
   buildRequisitosPrompt,
   CHAT_REQUISITOS_SYSTEM,
@@ -18,49 +20,6 @@ const {
   buildRetrabalhoPrompt,
   buscarSecaoPorCaminho,
 } = require('../../service/ai/aiPrompts');
-
-function montarTituloRequisito(requisito) {
-  const codigo = requisito.codigo_requisito || '';
-  const descricao = (requisito.descricao || '').trim();
-  const trechoAntesDoisPontos = descricao.split(':')[0]?.trim();
-  const tituloBase =
-    trechoAntesDoisPontos && trechoAntesDoisPontos.length <= 90
-      ? trechoAntesDoisPontos
-      : 'Requisito';
-
-  return codigo ? `${codigo} ${tituloBase}` : tituloBase;
-}
-
-function montarDescricaoRequisito(requisito) {
-  return [requisito.descricao, requisito.observacoes && `Observacoes: ${requisito.observacoes}`]
-    .filter(Boolean)
-    .join('\n');
-}
-
-async function buscarRequisitosDoProjeto(projetoId) {
-  const result = await pool.query(
-    `SELECT
-       r.id,
-       rp.codigo_requisito,
-       r.descricao,
-       r.tipo,
-       rp.prioridade,
-       r.observacoes
-     FROM requisitos_projeto rp
-     JOIN requisitos r ON r.id = rp.requisito_id
-     WHERE rp.projeto_id = $1
-     ORDER BY rp.codigo_requisito NULLS LAST, r.id`,
-    [projetoId]
-  );
-
-  return result.rows.map((requisito) => ({
-    codigo: requisito.codigo_requisito,
-    titulo: montarTituloRequisito(requisito),
-    descricao: montarDescricaoRequisito(requisito),
-    tipo: requisito.tipo || 'Funcional',
-    prioridade: requisito.prioridade || 'Media',
-  }));
-}
 
 exports.gerarRequisitos = async (req, res) => {
   try {
@@ -86,7 +45,7 @@ exports.gerarRequisitos = async (req, res) => {
     res.json(requisitos);
   } catch (error) {
     console.error('Erro IA Requisitos:', error);
-    res.status(500).json({ error: error.message || 'Falha na IA ao gerar requisitos' });
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao gerar requisitos') });
   }
 };
 
@@ -143,7 +102,7 @@ exports.chatRequisitos = async (req, res) => {
     });
   } catch (error) {
     console.error('Erro IA Chat Requisitos:', error);
-    res.status(500).json({ error: error.message || 'Falha na IA ao conversar sobre requisitos' });
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao conversar sobre requisitos') });
   }
 };
 
@@ -204,7 +163,7 @@ exports.gerarDiagramaCasoDeUso = async (req, res) => {
     });
   } catch (error) {
     console.error('Erro IA Diagrama de Casos de Uso:', error);
-    res.status(500).json({ error: error.message || 'Falha na IA ao gerar o diagrama de casos de uso' });
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao gerar o diagrama de casos de uso') });
   }
 };
 
@@ -259,7 +218,7 @@ exports.refinarDiagramaCasoUso = async (req, res) => {
     });
   } catch (error) {
     console.error('Erro IA Refinar Diagrama:', error);
-    res.status(500).json({ error: error.message || 'Falha na IA ao refinar o diagrama' });
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao refinar o diagrama') });
   }
 };
 
@@ -281,7 +240,7 @@ exports.estimarOrcamento = async (req, res) => {
       - Equipe: ${equipe.length} pessoas (${equipe.map((e) => e.papel).join(', ')})
       - Recursos: ${recursos.length} itens
 
-      Retorne JSON:
+      Retorne EXCLUSIVAMENTE este JSON, sem nenhum texto antes ou depois (sem notas, sem explicações):
       {
         "orcamento_estimado": 0.00,
         "complexidade": "baixa, media ou alta"
@@ -289,7 +248,7 @@ exports.estimarOrcamento = async (req, res) => {
     `;
 
     const data = await chatJson({
-      system: 'Responda apenas com JSON válido em português.',
+      system: 'Você é um assistente que só responde com JSON válido em português. Sua saída DEVE ser um JSON válido, sem markdown, sem comentários e sem texto fora do JSON.',
       user: prompt,
       temperature: 0.3,
       maxTokens: 500,
@@ -303,7 +262,7 @@ exports.estimarOrcamento = async (req, res) => {
     });
   } catch (error) {
     console.error('Erro IA Orçamento:', error);
-    res.status(500).json({ error: 'Falha na IA' });
+    res.status(500).json({ error: mensagemDeErroIa(error, 'Falha na IA ao estimar orçamento') });
   }
 };
 
@@ -454,7 +413,7 @@ exports.gerarDocumentoIA = async (req, res) => {
 
   processar(jobId, parametros).catch((error) => {
     console.error('Erro ao gerar documento IA:', error);
-    updateJob(jobId, { status: 'error', error: error.message || 'Falha na IA ao gerar documento' });
+    updateJob(jobId, { status: 'error', error: mensagemDeErroIa(error, 'Falha na IA ao gerar documento') });
   });
 };
 
@@ -518,12 +477,10 @@ exports.retrabalharSecoes = async (req, res) => {
 
   processarRetrabalhoSecoes(jobId, { documento, caminhos, instrucao }).catch((error) => {
     console.error('Erro ao retrabalhar seções com IA:', error);
-    updateJob(jobId, { status: 'error', error: error.message || 'Falha na IA ao retrabalhar seções' });
+    updateJob(jobId, { status: 'error', error: mensagemDeErroIa(error, 'Falha na IA ao retrabalhar seções') });
   });
 };
 
-// Genérico: consulta o status de qualquer job de IA (geração de documento ou
-// retrabalho de seções), já que o jobStore não distingue a origem.
 exports.statusJob = (req, res) => {
   const job = getJob(req.params.jobId);
 
