@@ -1,6 +1,6 @@
 // controllers/chat/chatController.js
 const Anthropic = require("@anthropic-ai/sdk");
-const { claudeApiKey } = require("../../config/env");
+const { claudeApiKey, claudeModel, claudeEffort } = require("../../config/env");
 
 const anthropic = new Anthropic({
   apiKey: claudeApiKey,
@@ -19,15 +19,22 @@ exports.sendMessage = async (req, res) => {
 
     // Chamada para a API da Anthropic (Claude)
     const response = await anthropic.messages.create({
-      model: "claude-sonnet-4-5",
+      model: claudeModel,
+      output_config: { effort: claudeEffort },
       messages: [
         { role: "user", content: message }
       ],
       system: "Você é um assistente útil integrado a um sistema de gerenciamento de projetos.",
-      max_tokens: 500, // Limita o tamanho da resposta para economizar
+      // Limita o tamanho da resposta para economizar. O pensamento do modelo
+      // também conta nesse limite, por isso a folga acima dos 500 de antes.
+      max_tokens: 1500,
     });
 
-    const responseText = response.content[0].text;
+    // A resposta pode começar com um bloco de pensamento: lê só os de texto.
+    const responseText = response.content
+      .filter((bloco) => bloco.type === "text")
+      .map((bloco) => bloco.text)
+      .join("");
 
     // Retorna a resposta para o seu Frontend em Flutter
     res.json({

@@ -1,10 +1,26 @@
 const Anthropic = require('@anthropic-ai/sdk');
-const { claudeApiKey, claudeModel } = require('../../config/env');
+const { claudeApiKey, claudeModel, claudeEffort } = require('../../config/env');
 const { parseJsonFromAi } = require('./jsonParser');
 
 const { executarComFerramentas } = require('./loopFerramentas');
 
 const anthropic = new Anthropic({ apiKey: claudeApiKey });
+
+// Campos comuns a toda requisição. Os modelos atuais (Sonnet 5 em diante)
+// recusam `temperature` com erro 400, por isso o parâmetro `temperature` das
+// funções abaixo é aceito mas não é mais enviado à API.
+function camposDoModelo(model) {
+  return { model: model || claudeModel, output_config: { effort: claudeEffort } };
+}
+
+// Com pensamento adaptativo a resposta pode começar com um bloco `thinking`:
+// o texto tem que ser lido pelos blocos do tipo 'text', não pela posição.
+function textoDaResposta(response) {
+  return (response.content || [])
+    .filter((bloco) => bloco.type === 'text')
+    .map((bloco) => bloco.text)
+    .join('');
+}
 
 // `system` como bloco marcado para cache: quando o mesmo system se repete em
 // várias chamadas seguidas (geração de código), as seguintes leem do cache.
@@ -17,8 +33,7 @@ async function requestOnce({ system, messages, temperature, maxTokens, onUso, ca
   console.log('🚀 Iniciando requisição (streaming) para a API do Claude...');
   console.time('⏳ Tempo total da API do Claude');
   const stream = anthropic.messages.stream({
-    model: claudeModel,
-    temperature,
+    ...camposDoModelo(),
     max_tokens: maxTokens,
     system: cache ? systemComCache(system) : system,
     messages,
@@ -27,7 +42,7 @@ async function requestOnce({ system, messages, temperature, maxTokens, onUso, ca
   console.timeEnd('⏳ Tempo total da API do Claude');
   if (onUso) onUso(response.usage, 1);
 
-  const content = response.content[0]?.text;
+  const content = textoDaResposta(response);
   console.log(`📊 Tamanho da resposta bruta do Claude: ${content ? content.length : 0} caracteres`);
 
   if (response.stop_reason === 'max_tokens') {
@@ -131,8 +146,7 @@ async function chatText({
       : [{ role: 'user', content: user }]);
 
   const params = {
-    model: model || claudeModel,
-    temperature,
+    ...camposDoModelo(model),
     max_tokens: maxTokens,
     system: comCache ? systemComCache(system) : system,
     ...(Array.isArray(ferramentas) && ferramentas.length > 0 ? { tools: ferramentas } : {}),
@@ -144,10 +158,7 @@ async function chatText({
     params.tools && executarFerramenta
       ? await executarComFerramentas({ enviar, params, mensagens, executar: executarFerramenta, maxRodadas })
       : await enviar({ ...params, messages: mensagens }).then((response) => ({
-          texto: response.content
-            .filter((bloco) => bloco.type === 'text')
-            .map((bloco) => bloco.text)
-            .join(''),
+          texto: textoDaResposta(response),
           stopReason: response.stop_reason,
           usage: response.usage,
           chamadas: 1,

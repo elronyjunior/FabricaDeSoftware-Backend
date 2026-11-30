@@ -77,7 +77,7 @@ A **Fábrica de Software** centraliza esse ciclo numa única plataforma e usa IA
 | Framework HTTP | Express | 5 |
 | Banco de dados | PostgreSQL (`pg` / node-postgres) | 16 no CI |
 | Autenticação | JSON Web Token (`jsonwebtoken`), Firebase Admin (login com Google) | — |
-| IA | Anthropic Claude (`@anthropic-ai/sdk`) | modelo padrão `claude-sonnet-4-5` |
+| IA | Anthropic Claude (`@anthropic-ai/sdk`) | modelo padrão `claude-sonnet-5-5` |
 | Google | `googleapis` (Docs, Drive, Sheets) | — |
 | Diagramas | mermaid.ink (renderiza Mermaid em PNG) | — |
 | Testes | Jest + Supertest | Jest 30 |
@@ -447,6 +447,7 @@ O código gerado **nunca é executado** no servidor e é sempre um ponto de part
 | `CODEGEN_MAX_CAMADAS` | `6` | Máximo de camadas (teto 10) |
 | `CODEGEN_CONCORRENCIA` | `4` | Arquivos gerados ao mesmo tempo dentro de uma camada (teto 8); valores altos aceleram, mas aumentam o risco de rate limit (429) |
 | `CLAUDE_MODEL_CODEGEN` | `CLAUDE_MODEL` | Modelo usado só para escrever os arquivos (o planejamento usa `CLAUDE_MODEL`) |
+| `CLAUDE_ESFORCO` | `low` | Quanto o modelo pensa antes de responder (`low`, `medium`, `high`, `xhigh`, `max`); vale para todas as chamadas de IA. Mais alto gasta mais tokens de saída |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | Credenciais do OAuth App do GitHub |
 | `GITHUB_TOKEN_ENC_KEY` | — | Chave AES-256 (32 bytes em base64) que cifra o token do GitHub no banco |
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://localhost:<PORT>/api/github/oauth/callback` | Callback registrado no OAuth App |

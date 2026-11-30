@@ -150,7 +150,7 @@ describe('chatText', () => {
     expect(stopReason).toBe('max_tokens');
   });
 
-  it('monta a requisição: system, mensagem do usuário, temperatura e limite de tokens', async () => {
+  it('monta a requisição: system, mensagem do usuário, esforço e limite de tokens (sem temperature)', async () => {
     const { chatText, stream } = carregarClaudeService({
       chave: 'chave-falsa',
       resposta: { content: [{ type: 'text', text: 'x' }], stop_reason: 'end_turn' },
@@ -159,12 +159,49 @@ describe('chatText', () => {
     await chatText({ system: 'instruções', user: 'faça isso', temperature: 0.1, maxTokens: 123 });
 
     expect(stream).toHaveBeenCalledTimes(1);
-    expect(stream.mock.calls[0][0]).toMatchObject({
+    const corpo = stream.mock.calls[0][0];
+    expect(corpo).toMatchObject({
       system: 'instruções',
       messages: [{ role: 'user', content: 'faça isso' }],
-      temperature: 0.1,
+      output_config: { effort: 'low' },
       max_tokens: 123,
     });
+    // Os modelos atuais recusam temperature com erro 400.
+    expect(corpo).not.toHaveProperty('temperature');
+  });
+
+  it('ignora o bloco de pensamento e devolve só o texto', async () => {
+    const { chatText } = carregarClaudeService({
+      chave: 'chave-falsa',
+      resposta: {
+        content: [
+          { type: 'thinking', thinking: '', signature: 'abc' },
+          { type: 'text', text: 'conteúdo' },
+        ],
+        stop_reason: 'end_turn',
+      },
+    });
+
+    const { texto } = await chatText({ system: 's', user: 'u' });
+    expect(texto).toBe('conteúdo');
+  });
+
+  it('chatJson lê o JSON mesmo quando a resposta começa com pensamento', async () => {
+    const { chatJson, stream } = carregarClaudeService({
+      chave: 'chave-falsa',
+      resposta: {
+        content: [
+          { type: 'thinking', thinking: '', signature: 'abc' },
+          { type: 'text', text: '{"ok": true}' },
+        ],
+        stop_reason: 'end_turn',
+      },
+    });
+    jest.spyOn(console, 'time').mockImplementation(() => {});
+    jest.spyOn(console, 'timeEnd').mockImplementation(() => {});
+
+    await expect(chatJson({ system: 's', user: 'u', temperature: 0.4 })).resolves.toEqual({ ok: true });
+    expect(stream.mock.calls[0][0]).not.toHaveProperty('temperature');
   });
 
   it('usa o modelo padrão, ou o informado quando houver', async () => {

@@ -86,7 +86,13 @@ module.exports = {
   port,
   jwtSecret: requireEnv('JWT_SECRET'),
   claudeApiKey: process.env.Claude_API,
-  claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-4-5',
+  // claude-sonnet-4-5 foi aposentado em 30/11/2026; o sucessor é o Sonnet 5.5.
+  claudeModel: process.env.CLAUDE_MODEL || 'claude-sonnet-5-5',
+  // O Sonnet 5.5 pensa antes de responder (pensamento adaptativo) e cobra esses
+  // tokens. 'low' deixa o pensamento curto, mais perto do custo do 4.5, que
+  // respondia sem pensar. Valores: low | medium | high | xhigh | max.
+  // (Não é CLAUDE_EFFORT porque o Claude Code usa esse nome no próprio ambiente.)
+  claudeEffort: process.env.CLAUDE_ESFORCO || 'low',
   codegen,
   github,
   createGoogleAuthClient,
