@@ -448,6 +448,7 @@ O código gerado **nunca é executado** no servidor e é sempre um ponto de part
 | `CODEGEN_CONCORRENCIA` | `4` | Arquivos gerados ao mesmo tempo dentro de uma camada (teto 8); valores altos aceleram, mas aumentam o risco de rate limit (429) |
 | `CLAUDE_MODEL_CODEGEN` | `CLAUDE_MODEL` | Modelo usado só para escrever os arquivos (o planejamento usa `CLAUDE_MODEL`) |
 | `CLAUDE_ESFORCO` | `low` | Quanto o modelo pensa antes de responder (`low`, `medium`, `high`, `xhigh`, `max`); vale para todas as chamadas de IA. Mais alto gasta mais tokens de saída |
+| `LIMITE_JSON` | `10mb` | Tamanho máximo do corpo JSON aceito pela API (o documento de código leva todos os arquivos) |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | — | Credenciais do OAuth App do GitHub |
 | `GITHUB_TOKEN_ENC_KEY` | — | Chave AES-256 (32 bytes em base64) que cifra o token do GitHub no banco |
 | `GITHUB_OAUTH_REDIRECT_URI` | `http://localhost:<PORT>/api/github/oauth/callback` | Callback registrado no OAuth App |

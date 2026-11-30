@@ -28,8 +28,11 @@ const app = express();
 // Configurando CORS
 app.use(cors());
 
-// Middleware para processar JSON
-app.use(express.json());
+// Middleware para processar JSON. O padrão do Express é 100 KB, pouco para o
+// documento "Código-Fonte" (o conteudo_json leva o código de todos os
+// arquivos gerados) e para conversas longas com a IA.
+const LIMITE_JSON = process.env.LIMITE_JSON || "10mb";
+app.use(express.json({ limit: LIMITE_JSON }));
 
 // Rotas de autenticação
 app.post("/api/auth/login", authController.login);
@@ -220,5 +223,17 @@ app.get("/api/treinamentos/instrutor/:nomeInstrutor", authenticateToken, treinam
 app.get("/api/treinamentos/:id", authenticateToken, treinamentosController.show);
 app.put("/api/treinamentos/:id", authenticateToken, treinamentosController.update);
 app.delete("/api/treinamentos/:id", authenticateToken, treinamentosController.delete); // Esta captura qualquer coisa que sobrou
+
+// Erros do leitor de JSON viram resposta JSON (em vez da página HTML padrão
+// do Express), para o app conseguir mostrar a mensagem.
+app.use((err, req, res, next) => {
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ message: `Conteúdo grande demais (limite de ${LIMITE_JSON}).` });
+  }
+  if (err && err.type === "entity.parse.failed") {
+    return res.status(400).json({ message: "JSON inválido no corpo da requisição." });
+  }
+  return next(err);
+});
 
 module.exports = app;
