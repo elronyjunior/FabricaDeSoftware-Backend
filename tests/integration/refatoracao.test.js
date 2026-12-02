@@ -312,6 +312,8 @@ describe('Refatoração de código com IA', () => {
     expect(segundo.status).toBe(409);
     expect(segundo.body.codigo).toBe('pedido_em_andamento');
 
+    // A análise roda em segundo plano: sob carga, pode ainda não ter chegado à IA.
+    for (let i = 0; !liberar && i < 400; i += 1) await new Promise((r) => setTimeout(r, 25));
     liberar();
     const pronto = await esperarPedido(id, primeiro.body.id);
     const recusada = await post(`/api/refatoracao/${id}/propostas/${pronto.proposta.id}/recusar`, {});
