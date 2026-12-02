@@ -47,7 +47,8 @@ exports.login = async (req, res) => {
         id: parseInt(usuario.id),
         nome: usuario.nome,
         email: usuario.email,
-        nivel: usuario.nivel
+        nivel: usuario.nivel,
+        foto_url: usuario.foto_url ?? null
       }
     };
 
@@ -108,7 +109,8 @@ exports.register = async (req, res) => {
         id: parseInt(usuario.id),
         nome: usuario.nome,
         email: usuario.email,
-        nivel: usuario.nivel
+        nivel: usuario.nivel,
+        foto_url: usuario.foto_url ?? null
       }
     });
 
@@ -184,7 +186,8 @@ exports.googleLogin = async (req, res) => {
         id: parseInt(usuario.id),
         nome: usuario.nome,
         email: usuario.email,
-        nivel: usuario.nivel
+        nivel: usuario.nivel,
+        foto_url: usuario.foto_url ?? null
       }
     };
 

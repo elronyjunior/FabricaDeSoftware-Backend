@@ -132,7 +132,13 @@ CREATE TABLE IF NOT EXISTS "recursos_projeto" (
   "custo_hora" numeric(10,2),
   "data_alocacao" date NOT NULL,
   "data_desalocacao" date,
-  PRIMARY KEY ("recurso_id", "projeto_id")
+  -- Unidades do recurso no projeto e como o preço (custo_hora) é cobrado:
+  -- 'hora', 'mes' ou 'unico'. Os padrões (1, 'hora') dão o mesmo custo de antes.
+  "quantidade" integer DEFAULT 1 NOT NULL,
+  "tipo_cobranca" varchar(10) DEFAULT 'hora'::character varying NOT NULL,
+  PRIMARY KEY ("recurso_id", "projeto_id"),
+  CONSTRAINT "recursos_projeto_quantidade_check" CHECK ("quantidade" >= 1),
+  CONSTRAINT "recursos_projeto_tipo_cobranca_check" CHECK ("tipo_cobranca" IN ('hora', 'mes', 'unico'))
 );
 
 CREATE TABLE IF NOT EXISTS "requisitos" (
@@ -202,6 +208,8 @@ CREATE TABLE IF NOT EXISTS "usuarios" (
   "senha" text,
   "nivel" nivel_usuario NOT NULL,
   "telefone" varchar(20),
+  -- Link da foto de perfil (PUT /api/usuarios/:id/foto).
+  "foto_url" text,
   PRIMARY KEY ("id"),
   UNIQUE ("email")
 );

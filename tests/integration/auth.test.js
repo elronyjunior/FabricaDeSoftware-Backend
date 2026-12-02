@@ -23,6 +23,22 @@ describe('POST /api/auth/login', () => {
     expect(res.status).toBe(200);
     expect(res.body.token).toEqual(expect.any(String));
     expect(res.body.usuario.email).toBe('teste@fabrica.com');
+    // Sem foto ainda: o campo vem, com null.
+    expect(res.body.usuario).toHaveProperty('foto_url', null);
+  });
+
+  it('devolve a foto_url do usuário no login', async () => {
+    await pool.query(`UPDATE usuarios SET foto_url = $1 WHERE email = $2`, [
+      'https://cdn.exemplo.com/fotos/1.jpg',
+      'teste@fabrica.com',
+    ]);
+
+    const res = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'teste@fabrica.com', senha: 'senha123' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.usuario.foto_url).toBe('https://cdn.exemplo.com/fotos/1.jpg');
   });
 
   it('aceita o email em qualquer capitalização', async () => {

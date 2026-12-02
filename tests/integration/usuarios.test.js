@@ -154,4 +154,84 @@ describe('CRUD /api/usuarios', () => {
     const res = await request(app).delete('/api/usuarios/999999').set('Authorization', authHeader);
     expect(res.status).toBe(404);
   });
+
+  describe('foto_url', () => {
+    async function criarUsuario() {
+      const criado = await request(app).post('/api/usuarios').set('Authorization', authHeader).send(usuarioExemplo);
+      return criado.body;
+    }
+
+    const dadosBasicos = { nome: 'Usuário Teste', email: 'usuario.teste@fabrica.com', nivel: 'USUARIO' };
+
+    it('novo usuário vem com foto_url null, na criação, na busca e na lista', async () => {
+      const criado = await criarUsuario();
+      expect(criado.foto_url).toBeNull();
+      expect(criado.senha).toBeUndefined();
+
+      const busca = await request(app).get(`/api/usuarios/${criado.id}`).set('Authorization', authHeader);
+      expect(busca.body.foto_url).toBeNull();
+
+      const lista = await request(app).get('/api/usuarios').set('Authorization', authHeader);
+      expect(lista.body[0].foto_url).toBeNull();
+    });
+
+    it('a edição grava foto_url (http/https) e a mantém quando o campo não vem', async () => {
+      const criado = await criarUsuario();
+      const url = 'https://cdn.exemplo.com/fotos/7.jpg';
+
+      const comFoto = await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, foto_url: url });
+      expect(comFoto.status).toBe(200);
+      expect(comFoto.body.foto_url).toBe(url);
+
+      // Editar só o telefone (sem foto_url no corpo) não apaga a foto.
+      const semCampo = await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, telefone: '11900000000' });
+      expect(semCampo.body.foto_url).toBe(url);
+
+      // Com senha nova também mantém.
+      const comSenha = await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, senha: 'nova123' });
+      expect(comSenha.body.foto_url).toBe(url);
+    });
+
+    it('foto_url null ou vazio remove a foto', async () => {
+      const criado = await criarUsuario();
+      await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, foto_url: 'https://cdn.exemplo.com/a.png' });
+
+      const removida = await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, foto_url: '' });
+      expect(removida.status).toBe(200);
+      expect(removida.body.foto_url).toBeNull();
+    });
+
+    it.each([
+      ['javascript:alert(1)'],
+      ['ftp://exemplo.com/a.png'],
+      ['não é link'],
+      [123],
+      [`https://exemplo.com/${'a'.repeat(2050)}`],
+    ])('rejeita foto_url inválida %p com 400', async (invalida) => {
+      const criado = await criarUsuario();
+      const res = await request(app)
+        .put(`/api/usuarios/${criado.id}`)
+        .set('Authorization', authHeader)
+        .send({ ...dadosBasicos, foto_url: invalida });
+      expect(res.status).toBe(400);
+
+      const busca = await request(app).get(`/api/usuarios/${criado.id}`).set('Authorization', authHeader);
+      expect(busca.body.foto_url).toBeNull();
+    });
+  });
 });
