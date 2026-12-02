@@ -17,7 +17,8 @@ const OAUTH_URL = 'https://github.com/login/oauth';
 const VERSAO_API = '2022-11-28';
 const USER_AGENT = 'fabrica-de-software';
 const TIMEOUT_MS = 30_000;
-const ESCOPO_OAUTH = 'repo';
+// "workflow": publicar o .github/workflows/fabrica-ci.yml (ver workflowCi.js).
+const ESCOPO_OAUTH = 'repo workflow';
 
 class GithubError extends Error {
   // codigo: 'github_token_invalido' | 'github_sem_permissao' | 'nome_em_uso' |

@@ -16,7 +16,7 @@ const { criarState, consumirState, TTL_MS } = require('../../service/github/oaut
 const { validarNomeRepo } = require('../../service/github/nomeRepo');
 const { detectarConflitos } = require('../../service/codegen/caminhos');
 const { validarConteudoDocumento } = require('../../service/documentos/validarConteudoDocumento');
-const { separarArquivos, gravarRepositorio } = require('../../service/github/publicacao');
+const { separarArquivos, gravarRepositorio, enviarArquivosComCi } = require('../../service/github/publicacao');
 
 const { GithubError } = githubClient;
 
@@ -467,12 +467,13 @@ exports.publicarDocumento = async (req, res) => {
       }
     }
 
-    const { commitSha } = await githubClient.publicarArquivos(token, {
+    const { commitSha, ci } = await enviarArquivosComCi(token, {
       owner: destino.owner,
       nome: destino.nome,
       branch: destino.branch,
-      arquivos: publicaveis,
+      publicaveis,
       mensagem: mensagemCommit,
+      scope: conexao.scope,
     });
 
     const repositorio = {
@@ -496,7 +497,7 @@ exports.publicarDocumento = async (req, res) => {
       });
     }
 
-    return res.json({ repositorio, publicados: publicaveis.length, ignorados });
+    return res.json({ repositorio, publicados: publicaveis.length, ignorados, ci });
   } catch (erro) {
     // await: o retorno só acontece depois de responder, para a trava não soltar antes.
     return await responderFalhaDePublicacao(res, erro, { usuarioId, documentoId, repositorioUrl, criadoAgora });

@@ -94,14 +94,14 @@ describe('GithubError', () => {
 });
 
 describe('montarUrlAutorizacao', () => {
-  it('monta a URL de autorização com client_id, redirect_uri, scope=repo e state', () => {
+  it('monta a URL de autorização com client_id, redirect_uri, scope="repo workflow" e state', () => {
     const url = new URL(client.montarUrlAutorizacao('state-abc'));
 
     expect(`${url.origin}${url.pathname}`).toBe('https://github.com/login/oauth/authorize');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       client_id: 'client-id-falso',
       redirect_uri: 'http://localhost:3000/api/github/oauth/callback',
-      scope: 'repo',
+      scope: 'repo workflow',
       state: 'state-abc',
     });
   });

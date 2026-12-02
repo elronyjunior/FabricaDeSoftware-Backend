@@ -440,6 +440,67 @@ describe('Geração de código com IA', () => {
       expect((await esperarJob(inicio.body.jobId)).status).toBe('done');
     });
 
+    it('mostra o plano e os arquivos prontos enquanto gera (parcial), só os novos com ?desde', async () => {
+      const segura = criarDeferido();
+      chatJson.mockResolvedValue(PLANO);
+      chatText.mockImplementation(async ({ user }) => {
+        if (caminhoAlvo(user) === 'src/app.js') await segura.promise; // segura a 2ª camada
+        return { texto: CONTEUDOS[caminhoAlvo(user)], stopReason: 'end_turn' };
+      });
+
+      const inicio = await iniciarGeracao({ projetoId });
+      const url = `/api/ai/gerar-codigo/status/${inicio.body.jobId}`;
+
+      let job;
+      const limite = Date.now() + 10000;
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        job = (await get(url)).body;
+      } while (!(job.parcial && job.parcial.total_arquivos >= 2) && Date.now() < limite);
+
+      try {
+        expect(job.status).toBe('processing');
+        // O plano chega inteiro: título, stack e as camadas com os caminhos.
+        expect(job.parcial).toMatchObject({
+          formato: 'codigo',
+          titulo: PLANO.titulo,
+          stack: PLANO.stack,
+          desde: 0,
+        });
+        expect(job.parcial.camadas.map((c) => c.nome)).toEqual(['Banco', 'API', 'Docs']);
+        expect(job.parcial.camadas[1].arquivos).toEqual(['src/app.js', 'src/routes.js']);
+
+        // src/app.js está preso: só saíram o schema e as rotas, com o conteúdo.
+        const caminhos = job.parcial.arquivos.map((a) => a.caminho);
+        expect(caminhos).toEqual(expect.arrayContaining(['db/schema.sql', 'src/routes.js']));
+        expect(caminhos).not.toContain('src/app.js');
+        const schema = job.parcial.arquivos.find((a) => a.caminho === 'db/schema.sql');
+        expect(schema).toMatchObject({ status: 'ok', linguagem: 'sql' });
+        expect(schema.conteudo.trim()).toBe(CONTEUDOS['db/schema.sql']);
+
+        // ?desde=N devolve só o que veio depois dos N já recebidos.
+        const total = job.parcial.total_arquivos;
+        const novos = (await get(`${url}?desde=${total}`)).body.parcial;
+        expect(novos).toMatchObject({ desde: total, total_arquivos: total, arquivos: [] });
+        const ultimo = (await get(`${url}?desde=${total - 1}`)).body.parcial;
+        expect(ultimo.arquivos).toHaveLength(1);
+
+        // desde inválido ou além do total: manda tudo de novo.
+        for (const invalido of ['abc', '-1', String(total + 5)]) {
+          const tudo = (await get(`${url}?desde=${invalido}`)).body.parcial;
+          expect(tudo.desde).toBe(0);
+          expect(tudo.arquivos).toHaveLength(total);
+        }
+      } finally {
+        segura.resolver();
+      }
+
+      const fim = await esperarJob(inicio.body.jobId);
+      expect(fim.status).toBe('done');
+      expect(fim.parcial.total_arquivos).toBe(4);
+      expect(fim.parcial.arquivos.map((a) => a.caminho).sort()).toEqual(Object.keys(CONTEUDOS).sort());
+    });
+
     it('só um job ativo por projeto: devolve 409 com o jobId em andamento; outro projeto não é afetado', async () => {
       const segura = criarDeferido();
       chatJson.mockImplementation(() => segura.promise.then(() => PLANO));

@@ -474,4 +474,4 @@ Sem as variáveis `GITHUB_*`, o servidor sobe normalmente e as rotas `/api/githu
    node db/migrar-usuario-github.js --alvo=real    # banco do sistema (.env)
    ```
 
-O escopo pedido ao GitHub é `repo` (necessário para criar o repositório e enviar os arquivos). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.
+O escopo pedido ao GitHub é `repo workflow`: `repo` cria o repositório e envia os arquivos; `workflow` permite incluir o `.github/workflows/fabrica-ci.yml` (conexões antigas, só com `repo`, publicam sem o CI até reconectar). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.

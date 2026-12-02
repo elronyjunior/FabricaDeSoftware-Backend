@@ -97,7 +97,8 @@ REGRAS:
 - Para cada arquivo, "descricao" deve dizer o que ele contém E a interface pública que os outros arquivos vão usar (nomes EXATOS de funções/classes exportadas, rotas, tabelas e colunas): isso mantém os arquivos consistentes entre si, mesmo os escritos em paralelo. "depende_de" lista os caminhos (de camadas anteriores) que o arquivo importa ou usa.
 - COMPLETUDE: todo arquivo que outro arquivo importa ou cita na descrição (módulos, DTOs, guards, strategies, entidades, utilitários...) DEVE estar na lista de arquivos. Nunca deixe um arquivo referenciado de fora para economizar espaço: se o limite apertar, tire funcionalidades inteiras (e os arquivos delas), não arquivos de que o resto do projeto depende.
 - "prioridade" de cada arquivo: 1 = essencial para o projeto funcionar (esquema, modelos, serviços e rotas principais, ponto de entrada); 2 = importante; 3 = complementar (utilitários, testes extras, documentação extra). Se o plano passar do limite, o sistema remove automaticamente os arquivos de prioridade mais baixa — mesmo assim, respeite o limite e classifique com honestidade.
-- Respeite os requisitos não funcionais (segurança, validação de entrada, tratamento de erros). Inclua poucos testes automatizados (1 a 3 arquivos) se a stack tiver um framework de testes padrão e o limite permitir.`;
+- Respeite os requisitos não funcionais (segurança, validação de entrada, tratamento de erros). Inclua poucos testes automatizados (1 a 3 arquivos) se a stack tiver um framework de testes padrão e o limite permitir.
+- Ao publicar no GitHub, o sistema acrescenta sozinho um workflow do GitHub Actions que instala as dependências, compila e roda os testes (ex.: npm install, npm run build, npm test; pip install -r requirements.txt e pytest; mvn verify; go test). Os testes precisam PASSAR nesse ambiente limpo: sem banco de dados, sem serviços externos, sem rede e sem variáveis de ambiente reais (use mocks/stubs, banco em memória ou injeção de dependência).`;
 }
 
 const PLANO_EXEMPLO = `{
@@ -197,7 +198,7 @@ function instrucoesPorTipoDeArquivo(caminho) {
   const nome = caminho.split('/').pop().toLowerCase();
 
   if (eManifestoDeDependencias(caminho)) {
-    return `Este é um manifesto de dependências: liste EXATAMENTE os pacotes usados pelo código (veja os imports no RESUMO DOS ARQUIVOS JÁ GERADOS), com versões estáveis recentes que você tenha certeza que existem, e inclua scripts/comandos úteis (iniciar, desenvolvimento, testes) coerentes com os arquivos do plano. Não liste pacotes que o código não usa.`;
+    return `Este é um manifesto de dependências: liste EXATAMENTE os pacotes usados pelo código (veja os imports no RESUMO DOS ARQUIVOS JÁ GERADOS), com versões estáveis recentes que você tenha certeza que existem, e inclua scripts/comandos úteis (iniciar, desenvolvimento, testes) coerentes com os arquivos do plano. Não liste pacotes que o código não usa. O script/comando de testes roda no CI (GitHub Actions) sem interação: nada de modo watch, e ele deve passar sem banco, rede ou variáveis de ambiente reais. Se houver script de build, ele também precisa passar no CI.`;
   }
   if (nome === 'readme.md') {
     return `Este é o README do projeto: descreva o que ele faz, a stack, a estrutura de pastas, como instalar, configurar (variáveis de ambiente) e rodar, e um resumo dos principais endpoints/telas conforme os arquivos do plano. Use apenas comandos que existam de fato nos arquivos do projeto. Inclua uma nota curta informando que o projeto foi gerado por IA (Fábrica de Software) a partir dos requisitos e deve ser revisado antes de ir para produção.`;

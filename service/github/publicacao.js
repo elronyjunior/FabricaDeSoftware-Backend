@@ -12,6 +12,7 @@ const githubClient = require('./githubClient');
 const conexaoRepository = require('./conexaoRepository');
 const { validarNomeRepo } = require('./nomeRepo');
 const { validarCaminho } = require('../codegen/caminhos');
+const { incluirWorkflowCi } = require('./workflowCi');
 
 const { GithubError } = githubClient;
 
@@ -92,6 +93,38 @@ async function gravarRepositorio(documentoId, repositorio, { definirUrl }) {
     `UPDATE documentos SET conteudo_json = jsonb_set(conteudo_json, '{repositorio}', $1::jsonb) WHERE id = $2`,
     [JSON.stringify(repositorio), documentoId]
   );
+}
+
+// Envia os arquivos num commit, com o workflow do Actions (fabrica-ci.yml)
+// quando o token permite. Se o GitHub recusar o envio COM o workflow (ex.:
+// política da organização), tenta de novo sem ele: o código chega ao
+// repositório e `ci` explica por que o CI ficou de fora. Devolve
+// { commitSha, ci }. Erros de token/permissão do repositório não têm nova
+// tentativa (falhariam igual).
+async function enviarArquivosComCi(token, { owner, nome, branch, publicaveis, mensagem, scope }) {
+  const { arquivos, ci } = incluirWorkflowCi(publicaveis, { scope });
+  const alvo = { owner, nome, branch, mensagem };
+
+  if (!ci.incluido) {
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
+    return { commitSha, ci };
+  }
+
+  try {
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
+    return { commitSha, ci };
+  } catch (erro) {
+    if (!(erro instanceof GithubError) || erro.codigo === 'github_token_invalido' || erro.status === null) throw erro;
+    console.warn(`O GitHub recusou o envio com o workflow de CI (${descreverErro(erro)}); enviando sem ele.`);
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos: publicaveis });
+    return {
+      commitSha,
+      ci: {
+        incluido: false,
+        motivo: 'O GitHub recusou o arquivo de workflow do Actions; o código foi enviado sem o CI.',
+      },
+    };
+  }
 }
 
 function nomeDoBranchNovo(agora = new Date()) {
@@ -178,7 +211,7 @@ async function prepararDestino({ usuarioId, repositorio }) {
       if (await githubClient.repositorioExiste(token, login, pedido.nome)) {
         throw new DestinoInvalidoError(MSG.nomeEmUso, { status: 409, codigo: 'nome_em_uso' });
       }
-      return { ...pedido, token, owner: login };
+      return { ...pedido, token, scope: conexao.scope ?? null, owner: login };
     }
 
     if (pedido.owner.toLowerCase() !== login.toLowerCase()) {
@@ -210,6 +243,7 @@ async function prepararDestino({ usuarioId, repositorio }) {
     return {
       tipo: 'existente',
       token,
+      scope: conexao.scope ?? null,
       owner: repo.owner,
       nome: repo.nome,
       url: repo.url,
@@ -240,7 +274,7 @@ function resumoDoDestino(destino) {
 }
 
 // Publica os arquivos gerados no destino preparado e registra no documento.
-// Nunca lança: devolve { ok: true, repositorio, publicados, ignorados } ou
+// Nunca lança: devolve { ok: true, repositorio, publicados, ignorados, ci } ou
 // { ok: false, message, repositorio_url? } - o código já está salvo no
 // sistema de qualquer jeito, e o botão "Publicar no GitHub" serve de nova tentativa.
 async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
@@ -279,12 +313,13 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       alvo = { owner: destino.owner, nome: destino.nome, url: destino.url, privado: destino.privado, branch: destino.branch };
     }
 
-    const { commitSha } = await githubClient.publicarArquivos(destino.token, {
+    const { commitSha, ci } = await enviarArquivosComCi(destino.token, {
       owner: alvo.owner,
       nome: alvo.nome,
       branch: alvo.branch,
-      arquivos: publicaveis,
+      publicaveis,
       mensagem: MENSAGEM_COMMIT_GERACAO,
+      scope: destino.scope,
     });
 
     const repositorio = {
@@ -299,7 +334,7 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
     };
     await gravarRepositorio(documentoId, repositorio, { definirUrl: true });
 
-    return { ok: true, repositorio, publicados: publicaveis.length, ignorados };
+    return { ok: true, repositorio, publicados: publicaveis.length, ignorados, ci };
   } catch (erro) {
     console.error(`Falha ao publicar o código gerado (documento ${documentoId}) no GitHub:`, descreverErro(erro));
     let message =
@@ -321,6 +356,7 @@ module.exports = {
   lerPedidoDeDestino,
   separarArquivos,
   gravarRepositorio,
+  enviarArquivosComCi,
   nomeDoBranchNovo,
   PREFIXO_BRANCH,
 };

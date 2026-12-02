@@ -430,7 +430,7 @@ describe('Integração com o GitHub', () => {
       expect(res.status).toBe(401);
     });
 
-    it('devolve a URL de autorização do GitHub com client_id, redirect_uri, scope=repo e state', async () => {
+    it('devolve a URL de autorização do GitHub com client_id, redirect_uri, scope="repo workflow" e state', async () => {
       const res = await request(app).post('/api/github/oauth/iniciar').set('Authorization', authHeader);
 
       expect(res.status).toBe(200);
@@ -440,7 +440,7 @@ describe('Integração com o GitHub', () => {
       expect(`${url.origin}${url.pathname}`).toBe('https://github.com/login/oauth/authorize');
       expect(url.searchParams.get('client_id')).toBe(CLIENT_ID);
       expect(url.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
-      expect(url.searchParams.get('scope')).toBe('repo');
+      expect(url.searchParams.get('scope')).toBe('repo workflow');
       expect(url.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{43,}$/);
       // Nem o client secret nem o id do usuário vão para a URL.
       expect(res.body.url).not.toContain(CLIENT_SECRET);

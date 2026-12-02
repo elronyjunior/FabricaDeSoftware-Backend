@@ -182,7 +182,7 @@ app.get("/api/ai/retrabalhar-secoes/status/:jobId", authenticateToken, require("
 // --- GERAÇÃO DE CÓDIGO COM IA (em camadas) ---
 app.get("/api/ai/gerar-codigo/contexto/:projetoId", authenticateToken, codigoController.contexto);
 app.post("/api/ai/gerar-codigo", authenticateToken, codigoController.gerar);
-app.get("/api/ai/gerar-codigo/status/:jobId", authenticateToken, require("./controllers/aiController/aiController").statusJob);
+app.get("/api/ai/gerar-codigo/status/:jobId", authenticateToken, codigoController.status);
 
 // --- GITHUB (OAuth por usuário + publicação do código gerado) ---
 app.get("/api/github/status", authenticateToken, githubController.status);

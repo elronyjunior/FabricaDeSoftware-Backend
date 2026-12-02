@@ -108,6 +108,10 @@ function criarGithubFalso() {
     const commitLido = resto.match(/^\/git\/commits\/([^/]+)$/);
     if (metodo === 'GET' && commitLido) return json(200, { sha: commitLido[1], tree: { sha: `arvore-${commitLido[1]}` } });
     if (metodo === 'POST' && resto === '/git/trees') {
+      // Como o GitHub faz com token sem o escopo "workflow" (ou política da organização).
+      if (estado.falhas.has('workflow') && corpo.tree.some((e) => e.path.startsWith('.github/workflows/'))) {
+        return json(422, { message: 'refusing to allow an OAuth App to create or update workflow without `workflow` scope' });
+      }
       repo.arvores.push(corpo);
       return json(201, { sha: proximo('arvore') });
     }
@@ -133,8 +137,8 @@ describe('Geração de código com destino no GitHub', () => {
 
   const post = (url, corpo) => request(app).post(url).set('Authorization', authHeader).send(corpo);
   const get = (url) => request(app).get(url).set('Authorization', authHeader);
-  const conectarGithub = () =>
-    conexaoRepository.salvarConexao(usuarioId, { githubUserId: 4242, login: 'octocat', accessToken: TOKEN_GITHUB, scope: 'repo' });
+  const conectarGithub = (scope = 'repo') =>
+    conexaoRepository.salvarConexao(usuarioId, { githubUserId: 4242, login: 'octocat', accessToken: TOKEN_GITHUB, scope });
 
   async function esperarJob(jobId, timeoutMs = 15000) {
     const inicio = Date.now();
@@ -342,6 +346,97 @@ describe('Geração de código com destino no GitHub', () => {
 
       const doc = await lerDocumento(job.result.documento.id);
       expect(doc.conteudo_json.uso_ia).toMatchObject({ chamadas: 2, leituras: 0 });
+    });
+  });
+
+  describe('workflow do GitHub Actions (CI)', () => {
+    const PLANO_NODE = {
+      ...PLANO,
+      stack: ['Node.js', 'Jest'],
+      camadas: [
+        { nome: 'Base', arquivos: [{ caminho: 'src/regras.js', descricao: 'Regras', depende_de: [] }] },
+        {
+          nome: 'Projeto',
+          arquivos: [
+            { caminho: 'package.json', descricao: 'Manifesto', depende_de: [] },
+            { caminho: 'tests/regras.test.js', descricao: 'Testes', depende_de: ['src/regras.js'] },
+          ],
+        },
+      ],
+    };
+    const CONTEUDOS_NODE = {
+      'src/regras.js': 'module.exports = { jogar() { return 1; } };',
+      'package.json': JSON.stringify({ name: 'jogo', scripts: { start: 'node src/regras.js', test: 'jest' } }, null, 2),
+      'tests/regras.test.js': "test('joga', () => expect(require('../src/regras').jogar()).toBe(1));",
+    };
+
+    beforeEach(() => {
+      chatJson.mockResolvedValue(PLANO_NODE);
+      chatText.mockImplementation(async ({ user }) => ({
+        texto: CONTEUDOS_NODE[/- Caminho: (.+)\n/.exec(user)[1].trim()],
+        stopReason: 'end_turn',
+      }));
+    });
+
+    const CAMINHO_CI = '.github/workflows/fabrica-ci.yml';
+
+    it('com o escopo "workflow", publica o fabrica-ci.yml junto, sem ele entrar no documento', async () => {
+      await conectarGithub('repo,workflow');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-ci' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github).toMatchObject({
+        ok: true,
+        publicados: 3,
+        ci: { incluido: true, caminho: CAMINHO_CI, projetos: [{ pasta: '.', stack: 'node' }] },
+      });
+      const arvore = github.repo('octocat', 'jogo-ci').arvores[0].tree;
+      const ci = arvore.find((e) => e.path === CAMINHO_CI);
+      expect(ci.content).toContain('npm install');
+      expect(ci.content).toContain('run: npm test');
+
+      const doc = await lerDocumento(job.result.documento.id);
+      expect(doc.conteudo_json.arquivos.map((a) => a.caminho)).not.toContain(CAMINHO_CI);
+    });
+
+    it('conexão antiga (só "repo"): publica sem o workflow e explica como incluir', async () => {
+      await conectarGithub('repo');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-sem-ci' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.ci.incluido).toBe(false);
+      expect(job.result.github.ci.motivo).toContain('conecte o GitHub de novo');
+      const caminhos = github.repo('octocat', 'jogo-sem-ci').arvores[0].tree.map((e) => e.path);
+      expect(caminhos).not.toContain(CAMINHO_CI);
+    });
+
+    it('GitHub recusa o workflow mesmo com o escopo: envia o código sem ele e não falha', async () => {
+      await conectarGithub('repo,workflow');
+      github.estado.falhas.add('workflow');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-recusado' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.ci).toMatchObject({ incluido: false });
+      const repo = github.repo('octocat', 'jogo-recusado');
+      expect(repo.commits).toHaveLength(1);
+      expect(repo.arvores[0].tree.map((e) => e.path).sort()).toEqual(['package.json', 'src/regras.js', 'tests/regras.test.js']);
+    });
+
+    it('"Publicar no GitHub" de um documento também leva o workflow', async () => {
+      const gerado = await esperarJob((await post('/api/ai/gerar-codigo', { projetoId })).body.jobId);
+      await conectarGithub('repo,workflow');
+
+      const res = await post(`/api/documentos/${gerado.result.documento.id}/publicar-github`, { nomeRepo: 'jogo-botao' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.ci).toMatchObject({ incluido: true, caminho: CAMINHO_CI });
+      const caminhos = github.repo('octocat', 'jogo-botao').arvores[0].tree.map((e) => e.path);
+      expect(caminhos).toContain(CAMINHO_CI);
     });
   });
 
