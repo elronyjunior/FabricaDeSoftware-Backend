@@ -10,7 +10,7 @@ const {
   publicarCodigoGerado,
   resumoDoDestino,
 } = require('../../service/github/publicacao');
-const { projetoEhWeb } = require('../../service/github/paginas');
+const { projetoAceitaPages } = require('../../service/github/paginas');
 
 const MAX_INSTRUCOES_EXTRAS = 2000;
 const MAX_DOCUMENTOS_FONTE = 20;
@@ -217,7 +217,7 @@ exports.gerar = async (req, res) => {
         destino = await prepararDestino({
           usuarioId: req.user?.id,
           repositorio,
-          projetoWeb: projetoEhWeb(projeto.rows[0].tipo),
+          aceitaPages: projetoAceitaPages(projeto.rows[0].tipo),
         });
       } catch (erro) {
         if (erro instanceof DestinoInvalidoError) {
