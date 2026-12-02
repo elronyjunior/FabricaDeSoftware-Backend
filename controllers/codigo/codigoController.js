@@ -10,6 +10,7 @@ const {
   publicarCodigoGerado,
   resumoDoDestino,
 } = require('../../service/github/publicacao');
+const { projetoEhWeb } = require('../../service/github/paginas');
 
 const MAX_INSTRUCOES_EXTRAS = 2000;
 const MAX_DOCUMENTOS_FONTE = 20;
@@ -160,7 +161,7 @@ exports.status = (req, res) => {
 // acompanha por GET /api/ai/gerar-codigo/status/:jobId (exports.status).
 //
 // `repositorio` (opcional) diz onde o código vai ficar no GitHub do usuário:
-//   { tipo: 'novo', nome, privado?, descricao? }
+//   { tipo: 'novo', nome, privado?, descricao?, pages? }  (pages: só projeto Web)
 //   { tipo: 'existente', nome_completo: 'dono/repositorio' }  (vai num branch novo)
 // Ele é validado ANTES de começar (conexão, nome livre, permissão), para não
 // gastar com a IA e só descobrir no fim que o destino não serve.
@@ -196,7 +197,7 @@ exports.gerar = async (req, res) => {
       ids = documentosIds.map(lerId);
     }
 
-    const projeto = await pool.query('SELECT 1 FROM projetos WHERE id = $1', [projetoId]);
+    const projeto = await pool.query('SELECT tipo FROM projetos WHERE id = $1', [projetoId]);
     if (projeto.rows.length === 0) {
       return res.status(404).json({ message: 'Projeto não encontrado.' });
     }
@@ -213,7 +214,11 @@ exports.gerar = async (req, res) => {
     let destino = null;
     if (repositorio != null) {
       try {
-        destino = await prepararDestino({ usuarioId: req.user?.id, repositorio });
+        destino = await prepararDestino({
+          usuarioId: req.user?.id,
+          repositorio,
+          projetoWeb: projetoEhWeb(projeto.rows[0].tipo),
+        });
       } catch (erro) {
         if (erro instanceof DestinoInvalidoError) {
           return res.status(erro.status).json({ codigo: erro.codigo, message: erro.message });

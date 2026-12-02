@@ -362,6 +362,38 @@ async function criarRepositorio(token, { nome, descricao, privado }) {
   };
 }
 
+// Liga (ou reaponta) o GitHub Pages do repositório para servir `pasta` ('/' ou
+// '/docs') do `branch`. Devolve { url } do site. Já ligado (409) => só troca a
+// origem. 422/400 é o GitHub recusando o Pages ali (ex.: repositório privado
+// num plano sem Pages, Pages desligado pela organização): vira
+// 'pages_indisponivel'.
+async function ativarPages(token, { owner, nome, branch, pasta }) {
+  const base = `/repos/${codificar(owner)}/${codificar(nome)}/pages`;
+  const source = { branch, path: pasta };
+  const urlPadrao = `https://${owner.toLowerCase()}.github.io/${nome}/`;
+
+  const criado = await chamarApi(token, 'POST', base, { source });
+  if (criado.ok) return { url: criado.dados?.html_url || urlPadrao };
+
+  if (criado.status === 409) {
+    const atualizado = await chamarApi(token, 'PUT', base, { source });
+    if (!atualizado.ok) throw erroDoPages(atualizado);
+    const lido = await chamarApi(token, 'GET', base);
+    return { url: (lido.ok && lido.dados?.html_url) || urlPadrao };
+  }
+  throw erroDoPages(criado);
+}
+
+function erroDoPages(resultado) {
+  if (resultado.status === 422 || resultado.status === 400) {
+    return new GithubError('O GitHub não permitiu ligar o Pages neste repositório.', {
+      status: resultado.status,
+      codigo: 'pages_indisponivel',
+    });
+  }
+  return traduzirErro(resultado, 'ligar o GitHub Pages');
+}
+
 // Lê o commit atual (HEAD) do branch. Repositório recém-criado pode responder
 // 404/409 por alguns instantes até o commit inicial do auto_init aparecer, então
 // tenta de novo com espera crescente; qualquer outro erro sai na hora.
@@ -456,4 +488,5 @@ module.exports = {
   criarRepositorio,
   criarBranch,
   publicarArquivos,
+  ativarPages,
 };

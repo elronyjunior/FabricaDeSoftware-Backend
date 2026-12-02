@@ -13,6 +13,7 @@ const conexaoRepository = require('./conexaoRepository');
 const { validarNomeRepo } = require('./nomeRepo');
 const { validarCaminho } = require('../codegen/caminhos');
 const { incluirWorkflowCi } = require('./workflowCi');
+const { MSG_SO_WEB, lerPedidoDePages, ligarPages } = require('./paginas');
 
 const { GithubError } = githubClient;
 
@@ -133,11 +134,22 @@ function nomeDoBranchNovo(agora = new Date()) {
 }
 
 // Lê e valida `repositorio` do corpo da requisição (sem rede).
-//   { tipo: 'novo', nome, privado?, descricao? }
+//   { tipo: 'novo', nome, privado?, descricao?, pages? }
 //   { tipo: 'existente', nome_completo: 'dono/repositorio' }
+// `pages` (GitHub Pages) só com repositório novo: num existente o código vai
+// para um branch separado e ligar o Pages mexeria no site que já existe lá.
 function lerPedidoDeDestino(repositorio) {
   if (typeof repositorio !== 'object' || repositorio === null || Array.isArray(repositorio)) {
     throw new DestinoInvalidoError('"repositorio" deve ser um objeto.');
+  }
+
+  const pedidoPages = lerPedidoDePages(repositorio.pages);
+  if (pedidoPages.erro) throw new DestinoInvalidoError(pedidoPages.erro);
+  if (pedidoPages.pages && repositorio.tipo === 'existente') {
+    throw new DestinoInvalidoError(
+      'O GitHub Pages só pode ser ligado ao criar um repositório novo (num repositório existente o código vai para um branch separado).',
+      { codigo: 'pages_so_repositorio_novo' }
+    );
   }
 
   if (repositorio.tipo === 'novo') {
@@ -164,7 +176,7 @@ function lerPedidoDeDestino(repositorio) {
       if (limpa) descricao = limpa;
     }
 
-    return { tipo: 'novo', nome: nome.nome, privado, descricao };
+    return { tipo: 'novo', nome: nome.nome, privado, descricao, pages: pedidoPages.pages };
   }
 
   if (repositorio.tipo === 'existente') {
@@ -190,8 +202,12 @@ async function removerConexaoSemFalhar(usuarioId) {
 // Valida o destino ANTES da geração começar (para não gastar com a IA e só
 // descobrir no fim que o repositório não serve). Devolve o destino preparado,
 // que carrega o token em memória até a publicação. Lança DestinoInvalidoError.
-async function prepararDestino({ usuarioId, repositorio }) {
+// `projetoWeb`: o projeto é do tipo Web (só ele pode pedir o GitHub Pages).
+async function prepararDestino({ usuarioId, repositorio, projetoWeb = false }) {
   const pedido = lerPedidoDeDestino(repositorio);
+  if (pedido.pages && !projetoWeb) {
+    throw new DestinoInvalidoError(MSG_SO_WEB, { codigo: 'pages_so_web' });
+  }
 
   if (!githubConfigurado()) {
     throw new DestinoInvalidoError(MSG.naoConfigurado, { status: 503, codigo: 'github_nao_configurado' });
@@ -269,7 +285,12 @@ async function prepararDestino({ usuarioId, repositorio }) {
 function resumoDoDestino(destino) {
   if (!destino) return null;
   return destino.tipo === 'novo'
-    ? { tipo: 'novo', nome_completo: `${destino.owner}/${destino.nome}`, privado: destino.privado }
+    ? {
+        tipo: 'novo',
+        nome_completo: `${destino.owner}/${destino.nome}`,
+        privado: destino.privado,
+        ...(destino.pages ? { pages: true } : {}),
+      }
     : { tipo: 'existente', nome_completo: `${destino.owner}/${destino.nome}`, branch: destino.branch };
 }
 
@@ -322,6 +343,17 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       scope: destino.scope,
     });
 
+    // Depois do envio (o Pages precisa do index.html já no branch).
+    const pages = destino.pages
+      ? await ligarPages(destino.token, {
+          owner: alvo.owner,
+          nome: alvo.nome,
+          branch: alvo.branch,
+          privado: alvo.privado,
+          arquivos: publicaveis,
+        })
+      : undefined;
+
     const repositorio = {
       url: alvo.url,
       owner: alvo.owner,
@@ -329,12 +361,13 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       privado: alvo.privado,
       branch: alvo.branch,
       ...(destino.tipo === 'existente' ? { branch_url: `${alvo.url}/tree/${alvo.branch}` } : {}),
+      ...(pages?.ativado ? { pages_url: pages.url } : {}),
       commit_sha: commitSha,
       publicado_em: new Date().toISOString(),
     };
     await gravarRepositorio(documentoId, repositorio, { definirUrl: true });
 
-    return { ok: true, repositorio, publicados: publicaveis.length, ignorados, ci };
+    return { ok: true, repositorio, publicados: publicaveis.length, ignorados, ci, ...(pages ? { pages } : {}) };
   } catch (erro) {
     console.error(`Falha ao publicar o código gerado (documento ${documentoId}) no GitHub:`, descreverErro(erro));
     let message =
