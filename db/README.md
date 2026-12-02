@@ -36,3 +36,11 @@ divergem silenciosamente do banco real.
   gerado pela IA (antes descartado após criar o Google Doc), para permitir
   edição in-app. Aplicada via `ALTER TABLE documentos ADD COLUMN conteudo_json jsonb;`
   (operação instantânea/segura em coluna nullable, mesmo com linhas existentes).
+- Colunas que o frontend novo (telas da IDV) espera: `recursos_projeto.quantidade`
+  (integer, padrão 1, `>= 1`), `recursos_projeto.tipo_cobranca` (varchar, padrão
+  `'hora'`; `'hora' | 'mes' | 'unico'`) e `usuarios.foto_url` (text, opcional). Já
+  estão neste `schema.sql`; nos bancos que já existiam, são criadas por
+  `node db/migrar-colunas-front.js --alvo=teste|real` (idempotente; só acrescenta,
+  e as linhas existentes ficam com 1 unidade e cobrança por hora, o mesmo custo
+  de antes). O backend ainda não lê nem grava esses campos: os controllers de
+  `recursos_projeto` e `usuarios` listam as colunas explicitamente.

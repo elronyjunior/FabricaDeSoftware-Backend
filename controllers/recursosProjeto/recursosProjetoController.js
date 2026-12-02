@@ -1,5 +1,36 @@
 ﻿const pool = require("../../db");
 
+// Como o recurso é cobrado no projeto (coluna tipo_cobranca): o preço fica em
+// custo_hora (nome histórico) e vale por hora, por mês ou uma vez só.
+const TIPOS_COBRANCA = ["hora", "mes", "unico"];
+const QUANTIDADE_MAXIMA = 1000000;
+
+// Lê quantidade e tipo_cobranca do corpo. Campo ausente (ou null) vira
+// undefined: no cadastro vale o padrão do banco (1, 'hora'); na edição o valor
+// salvo é mantido, para clientes antigos que não mandam esses campos.
+// Devolve { erro } quando o valor veio mas é inválido.
+function lerCobranca(body) {
+  const { quantidade, tipo_cobranca } = body || {};
+  const resultado = {};
+
+  if (quantidade !== undefined && quantidade !== null) {
+    const n = Number(quantidade);
+    if (!Number.isInteger(n) || n < 1 || n > QUANTIDADE_MAXIMA) {
+      return { erro: `quantidade deve ser um número inteiro entre 1 e ${QUANTIDADE_MAXIMA}` };
+    }
+    resultado.quantidade = n;
+  }
+
+  if (tipo_cobranca !== undefined && tipo_cobranca !== null) {
+    if (!TIPOS_COBRANCA.includes(tipo_cobranca)) {
+      return { erro: `tipo_cobranca deve ser um destes: ${TIPOS_COBRANCA.join(", ")}` };
+    }
+    resultado.tipo_cobranca = tipo_cobranca;
+  }
+
+  return resultado;
+}
+
 // Listar todas as relações recurso-projeto
 exports.index = async (req, res) => {
   try {
@@ -20,10 +51,14 @@ exports.store = async (req, res) => {
   try {
     // Ajustado para os campos reais do banco: custo_hora, data_alocacao, data_desalocacao
     const { recurso_id, projeto_id, custo_hora, data_alocacao, data_desalocacao } = req.body;
-    
+    const cobranca = lerCobranca(req.body);
+    if (cobranca.erro) return res.status(400).json({ message: cobranca.erro });
+
+    // COALESCE: sem os campos novos, ficam os padrões do banco (1, 'hora').
     const result = await pool.query(
-      "INSERT INTO recursos_projeto (recurso_id, projeto_id, custo_hora, data_alocacao, data_desalocacao) VALUES ($1, $2, $3, $4, $5) RETURNING *",
-      [recurso_id, projeto_id, custo_hora, data_alocacao, data_desalocacao]
+      "INSERT INTO recursos_projeto (recurso_id, projeto_id, custo_hora, data_alocacao, data_desalocacao, quantidade, tipo_cobranca) " +
+      "VALUES ($1, $2, $3, $4, $5, COALESCE($6::integer, 1), COALESCE($7::varchar, 'hora')) RETURNING *",
+      [recurso_id, projeto_id, custo_hora, data_alocacao, data_desalocacao, cobranca.quantidade ?? null, cobranca.tipo_cobranca ?? null]
     );
     res.status(201).json(result.rows[0]);
   } catch (error) {
@@ -57,10 +92,15 @@ exports.update = async (req, res) => {
   try {
     const { projetoId, recursoId } = req.params;
     const { custo_hora, data_alocacao, data_desalocacao } = req.body;
-    
+    const cobranca = lerCobranca(req.body);
+    if (cobranca.erro) return res.status(400).json({ message: cobranca.erro });
+
+    // quantidade/tipo_cobranca ausentes mantêm o valor salvo (COALESCE).
     const result = await pool.query(
-      "UPDATE recursos_projeto SET custo_hora=$1, data_alocacao=$2, data_desalocacao=$3 WHERE projeto_id=$4 AND recurso_id=$5 RETURNING *",
-      [custo_hora, data_alocacao, data_desalocacao, projetoId, recursoId]
+      "UPDATE recursos_projeto SET custo_hora=$1, data_alocacao=$2, data_desalocacao=$3, " +
+      "quantidade=COALESCE($4::integer, quantidade), tipo_cobranca=COALESCE($5::varchar, tipo_cobranca) " +
+      "WHERE projeto_id=$6 AND recurso_id=$7 RETURNING *",
+      [custo_hora, data_alocacao, data_desalocacao, cobranca.quantidade ?? null, cobranca.tipo_cobranca ?? null, projetoId, recursoId]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ message: "Relação recurso-projeto não encontrada" });

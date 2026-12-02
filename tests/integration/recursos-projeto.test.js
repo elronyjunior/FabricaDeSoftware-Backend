@@ -169,4 +169,84 @@ describe('CRUD /api/recursos-projeto', () => {
       .set('Authorization', authHeader);
     expect(res.status).toBe(404);
   });
+
+  describe('quantidade e tipo de cobrança', () => {
+    it('sem os campos novos, grava os padrões (1 unidade, por hora)', async () => {
+      const criado = await request(app)
+        .post('/api/recursos-projeto')
+        .set('Authorization', authHeader)
+        .send(vinculoExemplo());
+
+      expect(criado.status).toBe(201);
+      expect(criado.body.quantidade).toBe(1);
+      expect(criado.body.tipo_cobranca).toBe('hora');
+    });
+
+    it('grava quantidade e tipo_cobranca e os devolve na listagem', async () => {
+      const criado = await request(app)
+        .post('/api/recursos-projeto')
+        .set('Authorization', authHeader)
+        .send({ ...vinculoExemplo(), quantidade: 3, tipo_cobranca: 'mes' });
+
+      expect(criado.status).toBe(201);
+      expect(criado.body.quantidade).toBe(3);
+      expect(criado.body.tipo_cobranca).toBe('mes');
+
+      const lista = await request(app).get('/api/recursos-projeto').set('Authorization', authHeader);
+      expect(lista.body[0].quantidade).toBe(3);
+      expect(lista.body[0].tipo_cobranca).toBe('mes');
+    });
+
+    it('a edição muda os campos novos quando vêm, e os mantém quando não vêm', async () => {
+      await request(app)
+        .post('/api/recursos-projeto')
+        .set('Authorization', authHeader)
+        .send({ ...vinculoExemplo(), quantidade: 2, tipo_cobranca: 'unico' });
+
+      // Cliente antigo: não manda quantidade/tipo_cobranca -> mantém o salvo.
+      const semCampos = await request(app)
+        .put(`/api/recursos-projeto/${projetoId}/${recursoId}`)
+        .set('Authorization', authHeader)
+        .send({ custo_hora: 300, data_alocacao: '2024-01-01', data_desalocacao: null });
+      expect(semCampos.status).toBe(200);
+      expect(semCampos.body.quantidade).toBe(2);
+      expect(semCampos.body.tipo_cobranca).toBe('unico');
+
+      const comCampos = await request(app)
+        .put(`/api/recursos-projeto/${projetoId}/${recursoId}`)
+        .set('Authorization', authHeader)
+        .send({ custo_hora: 300, data_alocacao: '2024-01-01', data_desalocacao: null, quantidade: 5, tipo_cobranca: 'hora' });
+      expect(comCampos.status).toBe(200);
+      expect(comCampos.body.quantidade).toBe(5);
+      expect(comCampos.body.tipo_cobranca).toBe('hora');
+    });
+
+    it.each([
+      [{ quantidade: 0 }],
+      [{ quantidade: -2 }],
+      [{ quantidade: 1.5 }],
+      [{ quantidade: 'muitos' }],
+      [{ quantidade: 1000001 }],
+      [{ tipo_cobranca: 'semana' }],
+    ])('rejeita valor inválido %j com 400, sem gravar', async (invalido) => {
+      const res = await request(app)
+        .post('/api/recursos-projeto')
+        .set('Authorization', authHeader)
+        .send({ ...vinculoExemplo(), ...invalido });
+
+      expect(res.status).toBe(400);
+      const lista = await request(app).get('/api/recursos-projeto').set('Authorization', authHeader);
+      expect(lista.body).toHaveLength(0);
+    });
+
+    it('a edição também valida os campos novos', async () => {
+      await request(app).post('/api/recursos-projeto').set('Authorization', authHeader).send(vinculoExemplo());
+
+      const res = await request(app)
+        .put(`/api/recursos-projeto/${projetoId}/${recursoId}`)
+        .set('Authorization', authHeader)
+        .send({ custo_hora: 300, data_alocacao: '2024-01-01', tipo_cobranca: 'anual' });
+      expect(res.status).toBe(400);
+    });
+  });
 });
