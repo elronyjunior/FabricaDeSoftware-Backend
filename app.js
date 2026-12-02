@@ -21,6 +21,7 @@ const treinamentosController = require("./controllers/treinamentos/treinamentosC
 const relatoriosController = require("./controllers/Relatorios/relatoriosController.js");
 const codigoController = require("./controllers/codigo/codigoController.js");
 const githubController = require("./controllers/github/githubController.js");
+const refatoracaoController = require("./controllers/codigo/refatoracaoController.js");
 
 
 const app = express();
@@ -183,6 +184,20 @@ app.get("/api/ai/retrabalhar-secoes/status/:jobId", authenticateToken, require("
 app.get("/api/ai/gerar-codigo/contexto/:projetoId", authenticateToken, codigoController.contexto);
 app.post("/api/ai/gerar-codigo", authenticateToken, codigoController.gerar);
 app.get("/api/ai/gerar-codigo/status/:jobId", authenticateToken, codigoController.status);
+
+// Refatoração de código com IA (sessão em memória, sem histórico salvo).
+app.post("/api/codigo/:documentoId/refatoracao", authenticateToken, refatoracaoController.abrir);
+app.get("/api/refatoracao/:sessaoId", authenticateToken, refatoracaoController.estado);
+app.delete("/api/refatoracao/:sessaoId", authenticateToken, refatoracaoController.descartar);
+app.get("/api/refatoracao/:sessaoId/arquivo", authenticateToken, refatoracaoController.arquivo);
+app.post("/api/refatoracao/:sessaoId/pedidos", authenticateToken, refatoracaoController.novoPedido);
+app.get("/api/refatoracao/:sessaoId/pedidos/:pedidoId", authenticateToken, refatoracaoController.statusPedido);
+app.post("/api/refatoracao/:sessaoId/pedidos/:pedidoId/confirmar-regras", authenticateToken, refatoracaoController.confirmarRegras);
+app.post("/api/refatoracao/:sessaoId/pedidos/:pedidoId/cancelar", authenticateToken, refatoracaoController.cancelarPedido);
+app.post("/api/refatoracao/:sessaoId/propostas/:propostaId/aplicar", authenticateToken, refatoracaoController.aplicarProposta);
+app.post("/api/refatoracao/:sessaoId/propostas/:propostaId/recusar", authenticateToken, refatoracaoController.recusarProposta);
+app.post("/api/refatoracao/:sessaoId/edicao-manual", authenticateToken, refatoracaoController.edicaoManual);
+app.post("/api/refatoracao/:sessaoId/concluir", authenticateToken, refatoracaoController.concluir);
 
 // --- GITHUB (OAuth por usuário + publicação do código gerado) ---
 app.get("/api/github/status", authenticateToken, githubController.status);
