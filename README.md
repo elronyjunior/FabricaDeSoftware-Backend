@@ -474,4 +474,6 @@ Sem as variáveis `GITHUB_*`, o servidor sobe normalmente e as rotas `/api/githu
    node db/migrar-usuario-github.js --alvo=real    # banco do sistema (.env)
    ```
 
-O escopo pedido ao GitHub é `repo` (necessário para criar o repositório e enviar os arquivos). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.
+O escopo pedido ao GitHub é `repo workflow`: `repo` cria o repositório e envia os arquivos; `workflow` permite incluir o `.github/workflows/fabrica-ci.yml` (conexões antigas, só com `repo`, publicam sem o CI até reconectar). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.
+
+**GitHub Pages (projetos do tipo Web):** com `pages: true` (no `repositorio` de `POST /api/ai/gerar-codigo`, só para repositório novo, ou no corpo de `POST /api/documentos/:id/publicar-github`), depois do envio o servidor liga o Pages servindo a raiz do branch (ou `docs/`). Só vale para site estático pronto: precisa de `index.html` na raiz ou em `docs/` e de nenhum script `build` no `package.json`. A resposta traz `pages: { ativado, url | motivo }` e o link fica em `repositorio.pages_url`. No plano gratuito o GitHub só libera o Pages em repositório público; em privado o código é publicado e o `motivo` explica.

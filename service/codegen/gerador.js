@@ -266,7 +266,7 @@ async function gerarArquivo({ ctx, plano, camadaIndice, arquivo, gerados, instru
 // arquivos, usando o código de quem os importa como especificação. O que não
 // der para consertar vira um aviso no arquivo que importa. É checagem estática
 // (service/codegen/consistencia.js): nada do código gerado é executado.
-async function repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, limitar, onProgresso, leitura }) {
+async function repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, limitar, onProgresso, leitura, onArquivo = () => {} }) {
   const novos = [];
   let gerouNoReparo = 0;
   let anunciou = false;
@@ -337,6 +337,7 @@ async function repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, 
             resultado.aviso = [resultado.aviso, AVISO_ARQUIVO_CRIADO_NO_REPARO].filter(Boolean).join(' ');
           }
           gerados.set(destino, resultado);
+          avisarArquivo(onArquivo, resultado);
           if (!jaPlanejado && resultado.status !== 'falhou') novos.push(destino);
         })
       )
@@ -382,6 +383,15 @@ async function repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, 
   return { criados: novos };
 }
 
+// Um callback de quem acompanha (tela em tempo real) nunca derruba a geração.
+function avisarArquivo(onArquivo, arquivo) {
+  try {
+    onArquivo(arquivo);
+  } catch (erro) {
+    console.error('Falha ao repassar um arquivo gerado (a geração segue):', erro && erro.message);
+  }
+}
+
 function anexarAviso(arquivo, aviso) {
   arquivo.aviso = arquivo.aviso ? `${arquivo.aviso} ${aviso}` : aviso;
 }
@@ -393,7 +403,18 @@ function anexarAviso(arquivo, aviso) {
 // onProgresso recebe patches para o jobStore: { stage } e, durante a geração,
 // { stage: 'gerando_codigo', progress: { camada, camadasTotal, camadaNome,
 // arquivosConcluidos, arquivosTotal } }.
-async function gerarCodigoProjeto({ projetoId, instrucoesExtras, documentosIds, onProgresso = () => {} }) {
+// Para a tela mostrar o código enquanto ele sai: onPlano(plano) assim que o
+// plano fica pronto, e onArquivo(arquivo) a cada arquivo terminado (inclusive
+// os criados ou refeitos na verificação de consistência - o mesmo caminho
+// pode vir de novo, e a versão mais recente vale).
+async function gerarCodigoProjeto({
+  projetoId,
+  instrucoesExtras,
+  documentosIds,
+  onProgresso = () => {},
+  onPlano = () => {},
+  onArquivo = () => {},
+}) {
   onProgresso({ stage: 'montando_contexto' });
   const ctx = await montarContextoCodegen(projetoId, { documentosIds });
   if (!ctx) throw new Error('Projeto não encontrado');
@@ -407,6 +428,11 @@ async function gerarCodigoProjeto({ projetoId, instrucoesExtras, documentosIds, 
 
   onProgresso({ stage: 'planejando_arquitetura' });
   const plano = await planejar(ctx, { instrucoesExtras, onUso });
+  try {
+    onPlano(plano);
+  } catch (erro) {
+    console.error('Falha ao repassar o plano (a geração segue):', erro && erro.message);
+  }
 
   const camadasTotal = plano.camadas.length;
   const arquivosTotal = plano.camadas.reduce((soma, camada) => soma + camada.arquivos.length, 0);
@@ -463,6 +489,7 @@ async function gerarCodigoProjeto({ projetoId, instrucoesExtras, documentosIds, 
           }
 
           gerados.set(arquivo.caminho, resultado);
+          avisarArquivo(onArquivo, resultado);
           arquivosConcluidos += 1;
           emitirProgresso(camadaIndice);
         })
@@ -485,7 +512,7 @@ async function gerarCodigoProjeto({ projetoId, instrucoesExtras, documentosIds, 
   // Um erro aqui (bug, não da IA) não pode jogar fora o código já gerado: a
   // verificação é um bônus de qualidade, não requisito para entregar.
   try {
-    await repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, limitar, onProgresso, leitura });
+    await repararImportsQuebrados({ ctx, plano, gerados, instrucoesExtras, limitar, onProgresso, leitura, onArquivo });
   } catch (erro) {
     console.error('Falha na verificação de consistência (o código gerado foi mantido):', mensagemDeErro(erro));
   }

@@ -12,6 +12,8 @@ const githubClient = require('./githubClient');
 const conexaoRepository = require('./conexaoRepository');
 const { validarNomeRepo } = require('./nomeRepo');
 const { validarCaminho } = require('../codegen/caminhos');
+const { incluirWorkflowCi } = require('./workflowCi');
+const { MSG_SO_WEB, lerPedidoDePages, ligarPages } = require('./paginas');
 
 const { GithubError } = githubClient;
 
@@ -94,17 +96,60 @@ async function gravarRepositorio(documentoId, repositorio, { definirUrl }) {
   );
 }
 
+// Envia os arquivos num commit, com o workflow do Actions (fabrica-ci.yml)
+// quando o token permite. Se o GitHub recusar o envio COM o workflow (ex.:
+// política da organização), tenta de novo sem ele: o código chega ao
+// repositório e `ci` explica por que o CI ficou de fora. Devolve
+// { commitSha, ci }. Erros de token/permissão do repositório não têm nova
+// tentativa (falhariam igual).
+async function enviarArquivosComCi(token, { owner, nome, branch, publicaveis, mensagem, scope }) {
+  const { arquivos, ci } = incluirWorkflowCi(publicaveis, { scope });
+  const alvo = { owner, nome, branch, mensagem };
+
+  if (!ci.incluido) {
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
+    return { commitSha, ci };
+  }
+
+  try {
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
+    return { commitSha, ci };
+  } catch (erro) {
+    if (!(erro instanceof GithubError) || erro.codigo === 'github_token_invalido' || erro.status === null) throw erro;
+    console.warn(`O GitHub recusou o envio com o workflow de CI (${descreverErro(erro)}); enviando sem ele.`);
+    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos: publicaveis });
+    return {
+      commitSha,
+      ci: {
+        incluido: false,
+        motivo: 'O GitHub recusou o arquivo de workflow do Actions; o código foi enviado sem o CI.',
+      },
+    };
+  }
+}
+
 function nomeDoBranchNovo(agora = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${PREFIXO_BRANCH}${agora.getFullYear()}${p(agora.getMonth() + 1)}${p(agora.getDate())}-${p(agora.getHours())}${p(agora.getMinutes())}${p(agora.getSeconds())}`;
 }
 
 // Lê e valida `repositorio` do corpo da requisição (sem rede).
-//   { tipo: 'novo', nome, privado?, descricao? }
+//   { tipo: 'novo', nome, privado?, descricao?, pages? }
 //   { tipo: 'existente', nome_completo: 'dono/repositorio' }
+// `pages` (GitHub Pages) só com repositório novo: num existente o código vai
+// para um branch separado e ligar o Pages mexeria no site que já existe lá.
 function lerPedidoDeDestino(repositorio) {
   if (typeof repositorio !== 'object' || repositorio === null || Array.isArray(repositorio)) {
     throw new DestinoInvalidoError('"repositorio" deve ser um objeto.');
+  }
+
+  const pedidoPages = lerPedidoDePages(repositorio.pages);
+  if (pedidoPages.erro) throw new DestinoInvalidoError(pedidoPages.erro);
+  if (pedidoPages.pages && repositorio.tipo === 'existente') {
+    throw new DestinoInvalidoError(
+      'O GitHub Pages só pode ser ligado ao criar um repositório novo (num repositório existente o código vai para um branch separado).',
+      { codigo: 'pages_so_repositorio_novo' }
+    );
   }
 
   if (repositorio.tipo === 'novo') {
@@ -131,7 +176,7 @@ function lerPedidoDeDestino(repositorio) {
       if (limpa) descricao = limpa;
     }
 
-    return { tipo: 'novo', nome: nome.nome, privado, descricao };
+    return { tipo: 'novo', nome: nome.nome, privado, descricao, pages: pedidoPages.pages };
   }
 
   if (repositorio.tipo === 'existente') {
@@ -157,8 +202,12 @@ async function removerConexaoSemFalhar(usuarioId) {
 // Valida o destino ANTES da geração começar (para não gastar com a IA e só
 // descobrir no fim que o repositório não serve). Devolve o destino preparado,
 // que carrega o token em memória até a publicação. Lança DestinoInvalidoError.
-async function prepararDestino({ usuarioId, repositorio }) {
+// `projetoWeb`: o projeto é do tipo Web (só ele pode pedir o GitHub Pages).
+async function prepararDestino({ usuarioId, repositorio, projetoWeb = false }) {
   const pedido = lerPedidoDeDestino(repositorio);
+  if (pedido.pages && !projetoWeb) {
+    throw new DestinoInvalidoError(MSG_SO_WEB, { codigo: 'pages_so_web' });
+  }
 
   if (!githubConfigurado()) {
     throw new DestinoInvalidoError(MSG.naoConfigurado, { status: 503, codigo: 'github_nao_configurado' });
@@ -178,7 +227,7 @@ async function prepararDestino({ usuarioId, repositorio }) {
       if (await githubClient.repositorioExiste(token, login, pedido.nome)) {
         throw new DestinoInvalidoError(MSG.nomeEmUso, { status: 409, codigo: 'nome_em_uso' });
       }
-      return { ...pedido, token, owner: login };
+      return { ...pedido, token, scope: conexao.scope ?? null, owner: login };
     }
 
     if (pedido.owner.toLowerCase() !== login.toLowerCase()) {
@@ -210,6 +259,7 @@ async function prepararDestino({ usuarioId, repositorio }) {
     return {
       tipo: 'existente',
       token,
+      scope: conexao.scope ?? null,
       owner: repo.owner,
       nome: repo.nome,
       url: repo.url,
@@ -235,12 +285,17 @@ async function prepararDestino({ usuarioId, repositorio }) {
 function resumoDoDestino(destino) {
   if (!destino) return null;
   return destino.tipo === 'novo'
-    ? { tipo: 'novo', nome_completo: `${destino.owner}/${destino.nome}`, privado: destino.privado }
+    ? {
+        tipo: 'novo',
+        nome_completo: `${destino.owner}/${destino.nome}`,
+        privado: destino.privado,
+        ...(destino.pages ? { pages: true } : {}),
+      }
     : { tipo: 'existente', nome_completo: `${destino.owner}/${destino.nome}`, branch: destino.branch };
 }
 
 // Publica os arquivos gerados no destino preparado e registra no documento.
-// Nunca lança: devolve { ok: true, repositorio, publicados, ignorados } ou
+// Nunca lança: devolve { ok: true, repositorio, publicados, ignorados, ci } ou
 // { ok: false, message, repositorio_url? } - o código já está salvo no
 // sistema de qualquer jeito, e o botão "Publicar no GitHub" serve de nova tentativa.
 async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
@@ -279,13 +334,25 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       alvo = { owner: destino.owner, nome: destino.nome, url: destino.url, privado: destino.privado, branch: destino.branch };
     }
 
-    const { commitSha } = await githubClient.publicarArquivos(destino.token, {
+    const { commitSha, ci } = await enviarArquivosComCi(destino.token, {
       owner: alvo.owner,
       nome: alvo.nome,
       branch: alvo.branch,
-      arquivos: publicaveis,
+      publicaveis,
       mensagem: MENSAGEM_COMMIT_GERACAO,
+      scope: destino.scope,
     });
+
+    // Depois do envio (o Pages precisa do index.html já no branch).
+    const pages = destino.pages
+      ? await ligarPages(destino.token, {
+          owner: alvo.owner,
+          nome: alvo.nome,
+          branch: alvo.branch,
+          privado: alvo.privado,
+          arquivos: publicaveis,
+        })
+      : undefined;
 
     const repositorio = {
       url: alvo.url,
@@ -294,12 +361,13 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       privado: alvo.privado,
       branch: alvo.branch,
       ...(destino.tipo === 'existente' ? { branch_url: `${alvo.url}/tree/${alvo.branch}` } : {}),
+      ...(pages?.ativado ? { pages_url: pages.url } : {}),
       commit_sha: commitSha,
       publicado_em: new Date().toISOString(),
     };
     await gravarRepositorio(documentoId, repositorio, { definirUrl: true });
 
-    return { ok: true, repositorio, publicados: publicaveis.length, ignorados };
+    return { ok: true, repositorio, publicados: publicaveis.length, ignorados, ci, ...(pages ? { pages } : {}) };
   } catch (erro) {
     console.error(`Falha ao publicar o código gerado (documento ${documentoId}) no GitHub:`, descreverErro(erro));
     let message =
@@ -321,6 +389,7 @@ module.exports = {
   lerPedidoDeDestino,
   separarArquivos,
   gravarRepositorio,
+  enviarArquivosComCi,
   nomeDoBranchNovo,
   PREFIXO_BRANCH,
 };

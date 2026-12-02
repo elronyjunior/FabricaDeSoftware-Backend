@@ -16,7 +16,8 @@ const { criarState, consumirState, TTL_MS } = require('../../service/github/oaut
 const { validarNomeRepo } = require('../../service/github/nomeRepo');
 const { detectarConflitos } = require('../../service/codegen/caminhos');
 const { validarConteudoDocumento } = require('../../service/documentos/validarConteudoDocumento');
-const { separarArquivos, gravarRepositorio } = require('../../service/github/publicacao');
+const { separarArquivos, gravarRepositorio, enviarArquivosComCi } = require('../../service/github/publicacao');
+const { MSG_SO_WEB, projetoEhWeb, lerPedidoDePages, ligarPages } = require('../../service/github/paginas');
 
 const { GithubError } = githubClient;
 
@@ -275,7 +276,10 @@ function validarCorpoPublicacao(corpo) {
     if (limpa) descricao = limpa;
   }
 
-  return { nomeRepo: nome.nome, privado, descricao };
+  const pedidoPages = lerPedidoDePages(dados.pages);
+  if (pedidoPages.erro) return { erro: pedidoPages.erro };
+
+  return { nomeRepo: nome.nome, privado, descricao, pages: pedidoPages.pages };
 }
 
 function branchValido(branch) {
@@ -353,7 +357,8 @@ async function responderFalhaDePublicacao(res, erro, { usuarioId, documentoId, r
   return res.status(502).json({ codigo: erro.codigo, message: erro.message });
 }
 
-// POST /api/documentos/:id/publicar-github  { nomeRepo, privado?, descricao? }
+// POST /api/documentos/:id/publicar-github  { nomeRepo, privado?, descricao?, pages? }
+// `pages: true` liga o GitHub Pages depois do envio (só projeto do tipo Web).
 exports.publicarDocumento = async (req, res) => {
   const usuarioId = exigirUsuario(req, res);
   if (usuarioId === null) return;
@@ -380,11 +385,17 @@ exports.publicarDocumento = async (req, res) => {
 
   try {
     const resultado = await pool.query(
-      'SELECT id, tipo, arquivo_url, conteudo_json FROM documentos WHERE id = $1',
+      `SELECT d.id, d.tipo, d.arquivo_url, d.conteudo_json, p.tipo AS projeto_tipo
+       FROM documentos d LEFT JOIN projetos p ON p.id = d.projeto_id
+       WHERE d.id = $1`,
       [documentoId]
     );
     const documento = resultado.rows[0];
     if (!documento) return res.status(404).json({ message: 'Documento não encontrado.' });
+
+    if (corpo.pages && !projetoEhWeb(documento.projeto_tipo)) {
+      return res.status(400).json({ codigo: 'pages_so_web', message: MSG_SO_WEB });
+    }
 
     const conteudo = documento.conteudo_json;
     if (!conteudo || typeof conteudo !== 'object' || conteudo.formato !== 'codigo') {
@@ -467,13 +478,33 @@ exports.publicarDocumento = async (req, res) => {
       }
     }
 
-    const { commitSha } = await githubClient.publicarArquivos(token, {
+    const { commitSha, ci } = await enviarArquivosComCi(token, {
       owner: destino.owner,
       nome: destino.nome,
       branch: destino.branch,
-      arquivos: publicaveis,
+      publicaveis,
       mensagem: mensagemCommit,
+      scope: conexao.scope,
     });
+
+    // Depois do envio (o Pages precisa do index.html já no branch). Uma falha
+    // aqui não desfaz a publicação: vai explicada em `pages`.
+    const pages = corpo.pages
+      ? await ligarPages(token, {
+          owner: destino.owner,
+          nome: destino.nome,
+          branch: destino.branch,
+          privado: destino.privado,
+          arquivos: publicaveis,
+        })
+      : undefined;
+
+    // Pages já ligado numa publicação anterior continua valendo.
+    const pagesUrl = pages?.ativado
+      ? pages.url
+      : typeof conteudo.repositorio?.pages_url === 'string' && destinoSalvo(conteudo.repositorio, login)
+        ? conteudo.repositorio.pages_url
+        : null;
 
     const repositorio = {
       url: destino.url,
@@ -481,6 +512,7 @@ exports.publicarDocumento = async (req, res) => {
       nome: destino.nome,
       privado: destino.privado,
       branch: destino.branch,
+      ...(pagesUrl ? { pages_url: pagesUrl } : {}),
       commit_sha: commitSha,
       publicado_em: new Date().toISOString(),
     };
@@ -496,7 +528,7 @@ exports.publicarDocumento = async (req, res) => {
       });
     }
 
-    return res.json({ repositorio, publicados: publicaveis.length, ignorados });
+    return res.json({ repositorio, publicados: publicaveis.length, ignorados, ci, ...(pages ? { pages } : {}) });
   } catch (erro) {
     // await: o retorno só acontece depois de responder, para a trava não soltar antes.
     return await responderFalhaDePublicacao(res, erro, { usuarioId, documentoId, repositorioUrl, criadoAgora });

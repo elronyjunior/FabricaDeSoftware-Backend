@@ -10,6 +10,7 @@ const {
   publicarCodigoGerado,
   resumoDoDestino,
 } = require('../../service/github/publicacao');
+const { projetoEhWeb } = require('../../service/github/paginas');
 
 const MAX_INSTRUCOES_EXTRAS = 2000;
 const MAX_DOCUMENTOS_FONTE = 20;
@@ -45,12 +46,54 @@ exports.contexto = async (req, res) => {
   }
 };
 
+// Arquivo como ele vai para a tela em tempo real: o mesmo formato de
+// conteudo_json.arquivos (ver persistencia.js).
+function arquivoParcial(arquivo) {
+  return {
+    caminho: arquivo.caminho,
+    linguagem: arquivo.linguagem,
+    descricao: arquivo.descricao || '',
+    conteudo: arquivo.conteudo || '',
+    status: arquivo.status,
+    ...(arquivo.aviso && { aviso: arquivo.aviso }),
+    ...(arquivo.erro && { erro: arquivo.erro }),
+  };
+}
+
 async function processarGeracaoCodigo(jobId, { projetoId, instrucoesExtras, documentosIds, destino }) {
+  // O que já saiu da IA, para a tela mostrar enquanto a geração anda: o plano
+  // (camadas e caminhos) e os arquivos na ordem em que terminam. A lista só
+  // cresce; um arquivo refeito no reparo aparece de novo (o último vale).
+  const parcial = {
+    formato: 'codigo',
+    titulo: null,
+    stack: [],
+    resumo_arquitetura: '',
+    convencoes: [],
+    camadas: [],
+    arquivos: [],
+  };
+
   const { ctx, plano, arquivos, uso } = await gerarCodigoProjeto({
     projetoId,
     instrucoesExtras,
     documentosIds,
     onProgresso: (patch) => updateJob(jobId, patch),
+    onPlano: (p) => {
+      parcial.titulo = p.titulo || null;
+      parcial.stack = p.stack;
+      parcial.resumo_arquitetura = p.resumo_arquitetura;
+      parcial.convencoes = p.convencoes;
+      parcial.camadas = p.camadas.map((camada) => ({
+        nome: camada.nome,
+        arquivos: camada.arquivos.map((arquivo) => arquivo.caminho),
+      }));
+      updateJob(jobId, { parcial });
+    },
+    onArquivo: (arquivo) => {
+      parcial.arquivos.push(arquivoParcial(arquivo));
+      updateJob(jobId, { parcial });
+    },
   });
 
   updateJob(jobId, { stage: 'salvando_documento' });
@@ -86,11 +129,39 @@ async function processarGeracaoCodigo(jobId, { projetoId, instrucoesExtras, docu
   });
 }
 
+// GET /api/ai/gerar-codigo/status/:jobId?desde=N
+// Status do job e, em `parcial`, o código que já saiu: `parcial.arquivos` traz
+// só os arquivos a partir da posição N (o app manda quantos já recebeu, para
+// não baixar o mesmo código a cada 2 s) e `parcial.total_arquivos` diz quantos
+// existem ao todo. Sem `desde`, vem tudo.
+exports.status = (req, res) => {
+  const job = getJob(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Job não encontrado ou expirado' });
+  }
+  if (!job.parcial) return res.json(job);
+
+  const total = job.parcial.arquivos.length;
+  const pedido = Number(req.query?.desde);
+  // Fora do intervalo (ex.: o app se reanexou a outro job): manda tudo.
+  const desde = Number.isInteger(pedido) && pedido >= 0 && pedido <= total ? pedido : 0;
+
+  res.json({
+    ...job,
+    parcial: {
+      ...job.parcial,
+      arquivos: job.parcial.arquivos.slice(desde),
+      desde,
+      total_arquivos: total,
+    },
+  });
+};
+
 // Inicia a geração em segundo plano e responde na hora com o jobId; o app
-// acompanha por GET /api/ai/gerar-codigo/status/:jobId (statusJob genérico).
+// acompanha por GET /api/ai/gerar-codigo/status/:jobId (exports.status).
 //
 // `repositorio` (opcional) diz onde o código vai ficar no GitHub do usuário:
-//   { tipo: 'novo', nome, privado?, descricao? }
+//   { tipo: 'novo', nome, privado?, descricao?, pages? }  (pages: só projeto Web)
 //   { tipo: 'existente', nome_completo: 'dono/repositorio' }  (vai num branch novo)
 // Ele é validado ANTES de começar (conexão, nome livre, permissão), para não
 // gastar com a IA e só descobrir no fim que o destino não serve.
@@ -126,7 +197,7 @@ exports.gerar = async (req, res) => {
       ids = documentosIds.map(lerId);
     }
 
-    const projeto = await pool.query('SELECT 1 FROM projetos WHERE id = $1', [projetoId]);
+    const projeto = await pool.query('SELECT tipo FROM projetos WHERE id = $1', [projetoId]);
     if (projeto.rows.length === 0) {
       return res.status(404).json({ message: 'Projeto não encontrado.' });
     }
@@ -143,7 +214,11 @@ exports.gerar = async (req, res) => {
     let destino = null;
     if (repositorio != null) {
       try {
-        destino = await prepararDestino({ usuarioId: req.user?.id, repositorio });
+        destino = await prepararDestino({
+          usuarioId: req.user?.id,
+          repositorio,
+          projetoWeb: projetoEhWeb(projeto.rows[0].tipo),
+        });
       } catch (erro) {
         if (erro instanceof DestinoInvalidoError) {
           return res.status(erro.status).json({ codigo: erro.codigo, message: erro.message });

@@ -52,7 +52,7 @@ async function buscarResumoConexao(usuarioId) {
 // precisa conectar de novo.
 async function buscarTokenDaConexao(usuarioId) {
   const resultado = await pool.query(
-    'SELECT github_user_id, github_login, access_token_enc FROM usuario_github WHERE usuario_id = $1',
+    'SELECT github_user_id, github_login, access_token_enc, scope FROM usuario_github WHERE usuario_id = $1',
     [usuarioId]
   );
 
@@ -64,6 +64,8 @@ async function buscarTokenDaConexao(usuarioId) {
       accessToken: decifrar(linha.access_token_enc),
       login: linha.github_login,
       githubUserId: Number(linha.github_user_id),
+      // Escopos concedidos no OAuth ("repo,workflow"); null em conexões antigas.
+      scope: linha.scope ?? null,
     };
   } catch {
     console.warn(

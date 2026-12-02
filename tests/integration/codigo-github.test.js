@@ -108,6 +108,10 @@ function criarGithubFalso() {
     const commitLido = resto.match(/^\/git\/commits\/([^/]+)$/);
     if (metodo === 'GET' && commitLido) return json(200, { sha: commitLido[1], tree: { sha: `arvore-${commitLido[1]}` } });
     if (metodo === 'POST' && resto === '/git/trees') {
+      // Como o GitHub faz com token sem o escopo "workflow" (ou política da organização).
+      if (estado.falhas.has('workflow') && corpo.tree.some((e) => e.path.startsWith('.github/workflows/'))) {
+        return json(422, { message: 'refusing to allow an OAuth App to create or update workflow without `workflow` scope' });
+      }
       repo.arvores.push(corpo);
       return json(201, { sha: proximo('arvore') });
     }
@@ -116,6 +120,23 @@ function criarGithubFalso() {
       const commit = { sha: proximo('commit'), ...corpo };
       repo.commits.push(commit);
       return json(201, { sha: commit.sha });
+    }
+    // GitHub Pages: no plano gratuito, repositório privado recebe 422.
+    if (resto === '/pages') {
+      const htmlUrl = `https://${repo.owner.toLowerCase()}.github.io/${repo.nome}/`;
+      if (metodo === 'POST') {
+        if (repo.privado && estado.falhas.has('pages_privado')) {
+          return json(422, { message: 'Your current plan does not support GitHub Pages for this repository.' });
+        }
+        if (repo.pages) return json(409, { message: 'GitHub Pages is already enabled.' });
+        repo.pages = { source: corpo.source };
+        return json(201, { html_url: htmlUrl, source: corpo.source });
+      }
+      if (metodo === 'PUT' && repo.pages) {
+        repo.pages = { source: corpo.source };
+        return json(204);
+      }
+      if (metodo === 'GET' && repo.pages) return json(200, { html_url: htmlUrl, source: repo.pages.source });
     }
     return json(404, { message: `Rota não simulada: ${metodo} ${pathname}` });
   }
@@ -133,8 +154,8 @@ describe('Geração de código com destino no GitHub', () => {
 
   const post = (url, corpo) => request(app).post(url).set('Authorization', authHeader).send(corpo);
   const get = (url) => request(app).get(url).set('Authorization', authHeader);
-  const conectarGithub = () =>
-    conexaoRepository.salvarConexao(usuarioId, { githubUserId: 4242, login: 'octocat', accessToken: TOKEN_GITHUB, scope: 'repo' });
+  const conectarGithub = (scope = 'repo') =>
+    conexaoRepository.salvarConexao(usuarioId, { githubUserId: 4242, login: 'octocat', accessToken: TOKEN_GITHUB, scope });
 
   async function esperarJob(jobId, timeoutMs = 15000) {
     const inicio = Date.now();
@@ -342,6 +363,254 @@ describe('Geração de código com destino no GitHub', () => {
 
       const doc = await lerDocumento(job.result.documento.id);
       expect(doc.conteudo_json.uso_ia).toMatchObject({ chamadas: 2, leituras: 0 });
+    });
+  });
+
+  describe('workflow do GitHub Actions (CI)', () => {
+    const PLANO_NODE = {
+      ...PLANO,
+      stack: ['Node.js', 'Jest'],
+      camadas: [
+        { nome: 'Base', arquivos: [{ caminho: 'src/regras.js', descricao: 'Regras', depende_de: [] }] },
+        {
+          nome: 'Projeto',
+          arquivos: [
+            { caminho: 'package.json', descricao: 'Manifesto', depende_de: [] },
+            { caminho: 'tests/regras.test.js', descricao: 'Testes', depende_de: ['src/regras.js'] },
+          ],
+        },
+      ],
+    };
+    const CONTEUDOS_NODE = {
+      'src/regras.js': 'module.exports = { jogar() { return 1; } };',
+      'package.json': JSON.stringify({ name: 'jogo', scripts: { start: 'node src/regras.js', test: 'jest' } }, null, 2),
+      'tests/regras.test.js': "test('joga', () => expect(require('../src/regras').jogar()).toBe(1));",
+    };
+
+    beforeEach(() => {
+      chatJson.mockResolvedValue(PLANO_NODE);
+      chatText.mockImplementation(async ({ user }) => ({
+        texto: CONTEUDOS_NODE[/- Caminho: (.+)\n/.exec(user)[1].trim()],
+        stopReason: 'end_turn',
+      }));
+    });
+
+    const CAMINHO_CI = '.github/workflows/fabrica-ci.yml';
+
+    it('com o escopo "workflow", publica o fabrica-ci.yml junto, sem ele entrar no documento', async () => {
+      await conectarGithub('repo,workflow');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-ci' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github).toMatchObject({
+        ok: true,
+        publicados: 3,
+        ci: { incluido: true, caminho: CAMINHO_CI, projetos: [{ pasta: '.', stack: 'node' }] },
+      });
+      const arvore = github.repo('octocat', 'jogo-ci').arvores[0].tree;
+      const ci = arvore.find((e) => e.path === CAMINHO_CI);
+      expect(ci.content).toContain('npm install');
+      expect(ci.content).toContain('run: npm test');
+
+      const doc = await lerDocumento(job.result.documento.id);
+      expect(doc.conteudo_json.arquivos.map((a) => a.caminho)).not.toContain(CAMINHO_CI);
+    });
+
+    it('conexão antiga (só "repo"): publica sem o workflow e explica como incluir', async () => {
+      await conectarGithub('repo');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-sem-ci' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.ci.incluido).toBe(false);
+      expect(job.result.github.ci.motivo).toContain('conecte o GitHub de novo');
+      const caminhos = github.repo('octocat', 'jogo-sem-ci').arvores[0].tree.map((e) => e.path);
+      expect(caminhos).not.toContain(CAMINHO_CI);
+    });
+
+    it('GitHub recusa o workflow mesmo com o escopo: envia o código sem ele e não falha', async () => {
+      await conectarGithub('repo,workflow');
+      github.estado.falhas.add('workflow');
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'jogo-recusado' } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.ci).toMatchObject({ incluido: false });
+      const repo = github.repo('octocat', 'jogo-recusado');
+      expect(repo.commits).toHaveLength(1);
+      expect(repo.arvores[0].tree.map((e) => e.path).sort()).toEqual(['package.json', 'src/regras.js', 'tests/regras.test.js']);
+    });
+
+    it('"Publicar no GitHub" de um documento também leva o workflow', async () => {
+      const gerado = await esperarJob((await post('/api/ai/gerar-codigo', { projetoId })).body.jobId);
+      await conectarGithub('repo,workflow');
+
+      const res = await post(`/api/documentos/${gerado.result.documento.id}/publicar-github`, { nomeRepo: 'jogo-botao' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.ci).toMatchObject({ incluido: true, caminho: CAMINHO_CI });
+      const caminhos = github.repo('octocat', 'jogo-botao').arvores[0].tree.map((e) => e.path);
+      expect(caminhos).toContain(CAMINHO_CI);
+    });
+  });
+
+  describe('GitHub Pages (só projeto Web)', () => {
+    const tornarWeb = (tipo = 'Web') => pool.query('UPDATE projetos SET tipo = $1 WHERE id = $2', [tipo, projetoId]);
+    const chamadasPages = () => github.estado.chamadas.filter((c) => c.caminho.endsWith('/pages'));
+
+    it('repositório novo com pages: publica e liga o Pages na raiz do main', async () => {
+      await tornarWeb();
+      await conectarGithub();
+
+      const inicio = await post('/api/ai/gerar-codigo', {
+        projetoId,
+        repositorio: { tipo: 'novo', nome: 'jogo-site', privado: false, pages: true },
+      });
+      expect(inicio.status).toBe(202);
+      expect(inicio.body.repositorio).toEqual({ tipo: 'novo', nome_completo: 'octocat/jogo-site', privado: false, pages: true });
+
+      const job = await esperarJob(inicio.body.jobId);
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.pages).toEqual({ ativado: true, url: 'https://octocat.github.io/jogo-site/', pasta: '/' });
+      expect(job.result.github.repositorio.pages_url).toBe('https://octocat.github.io/jogo-site/');
+      expect(github.repo('octocat', 'jogo-site').pages).toEqual({ source: { branch: 'main', path: '/' } });
+
+      const doc = await lerDocumento(job.result.documento.id);
+      expect(doc.conteudo_json.repositorio.pages_url).toBe('https://octocat.github.io/jogo-site/');
+    });
+
+    it('"web" vale sem diferenciar maiúsculas', async () => {
+      await tornarWeb('  WEB ');
+      await conectarGithub();
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'site', pages: true } });
+      expect(inicio.status).toBe(202);
+      await esperarJob(inicio.body.jobId);
+    });
+
+    it('projeto que não é Web: recusa antes de gastar com a IA e sem chamar o GitHub', async () => {
+      await tornarWeb('Mobile');
+      await conectarGithub();
+
+      const res = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'app', pages: true } });
+
+      expect(res.status).toBe(400);
+      expect(res.body.codigo).toBe('pages_so_web');
+      expect(chatJson).not.toHaveBeenCalled();
+      expect(github.estado.chamadas).toHaveLength(0);
+    });
+
+    it('repositório existente com pages é recusado (o código vai para um branch separado)', async () => {
+      await tornarWeb();
+      await conectarGithub();
+      github.criarRepo('octocat', 'meu-site');
+
+      const res = await post('/api/ai/gerar-codigo', {
+        projetoId,
+        repositorio: { tipo: 'existente', nome_completo: 'octocat/meu-site', pages: true },
+      });
+
+      expect(res.status).toBe(400);
+      expect(res.body.codigo).toBe('pages_so_repositorio_novo');
+    });
+
+    it('"pages" que não é booleano é recusado', async () => {
+      await tornarWeb();
+      await conectarGithub();
+      const res = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'site', pages: 'sim' } });
+      expect(res.status).toBe(400);
+    });
+
+    it('privado sem Pages no plano: o código é publicado e o motivo fala do repositório privado', async () => {
+      await tornarWeb();
+      await conectarGithub();
+      github.estado.falhas.add('pages_privado');
+
+      const inicio = await post('/api/ai/gerar-codigo', {
+        projetoId,
+        repositorio: { tipo: 'novo', nome: 'site-privado', privado: true, pages: true },
+      });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.pages.ativado).toBe(false);
+      expect(job.result.github.pages.motivo).toContain('privado');
+      expect(job.result.github.repositorio.pages_url).toBeUndefined();
+      expect(github.repo('octocat', 'site-privado').commits).toHaveLength(1);
+    });
+
+    it('código que precisa de build (script "build"): não liga o Pages e explica', async () => {
+      await tornarWeb();
+      await conectarGithub();
+      chatJson.mockResolvedValue({
+        ...PLANO,
+        camadas: [
+          { nome: 'Base', arquivos: [{ caminho: 'index.html', descricao: 'Página', depende_de: [] }] },
+          { nome: 'Projeto', arquivos: [{ caminho: 'package.json', descricao: 'Manifesto', depende_de: [] }] },
+        ],
+      });
+      const conteudos = {
+        'index.html': '<!doctype html><div id="app"></div><script type="module" src="/src/main.js"></script>',
+        'package.json': JSON.stringify({ name: 'site', scripts: { build: 'vite build' } }),
+      };
+      chatText.mockImplementation(async ({ user }) => ({
+        texto: conteudos[/- Caminho: (.+)\n/.exec(user)[1].trim()],
+        stopReason: 'end_turn',
+      }));
+
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'site-vite', pages: true } });
+      const job = await esperarJob(inicio.body.jobId);
+
+      expect(job.result.github.ok).toBe(true);
+      expect(job.result.github.pages).toMatchObject({ ativado: false });
+      expect(job.result.github.pages.motivo).toContain('compilado');
+      expect(chamadasPages()).toHaveLength(0);
+    });
+
+    it('sem pedir pages não chama a API do Pages', async () => {
+      await tornarWeb();
+      await conectarGithub();
+      const inicio = await post('/api/ai/gerar-codigo', { projetoId, repositorio: { tipo: 'novo', nome: 'sem-site' } });
+      const job = await esperarJob(inicio.body.jobId);
+      expect(job.result.github.pages).toBeUndefined();
+      expect(chamadasPages()).toHaveLength(0);
+    });
+
+    it('botão "Publicar no GitHub": liga o Pages, republicar mantém o link e ligar de novo só reaponta', async () => {
+      await tornarWeb();
+      const gerado = await esperarJob((await post('/api/ai/gerar-codigo', { projetoId })).body.jobId);
+      await conectarGithub();
+      const url = `/api/documentos/${gerado.result.documento.id}/publicar-github`;
+
+      const primeira = await post(url, { nomeRepo: 'jogo-pages', privado: false, pages: true });
+      expect(primeira.status).toBe(200);
+      expect(primeira.body.pages).toMatchObject({ ativado: true, url: 'https://octocat.github.io/jogo-pages/' });
+      expect(primeira.body.repositorio.pages_url).toBe('https://octocat.github.io/jogo-pages/');
+
+      // Republicar sem pedir o Pages: o link continua no documento.
+      const segunda = await post(url, { nomeRepo: 'jogo-pages' });
+      expect(segunda.status).toBe(200);
+      expect(segunda.body.pages).toBeUndefined();
+      expect(segunda.body.repositorio.pages_url).toBe('https://octocat.github.io/jogo-pages/');
+
+      // Pedir de novo com o Pages já ligado (409): só troca a origem.
+      const terceira = await post(url, { nomeRepo: 'jogo-pages', pages: true });
+      expect(terceira.body.pages).toMatchObject({ ativado: true });
+      expect(chamadasPages().map((c) => c.metodo)).toEqual(['POST', 'POST', 'PUT', 'GET']);
+    });
+
+    it('botão "Publicar no GitHub" em projeto que não é Web responde 400', async () => {
+      await tornarWeb('API');
+      const gerado = await esperarJob((await post('/api/ai/gerar-codigo', { projetoId })).body.jobId);
+      await conectarGithub();
+
+      const res = await post(`/api/documentos/${gerado.result.documento.id}/publicar-github`, { nomeRepo: 'api', pages: true });
+
+      expect(res.status).toBe(400);
+      expect(res.body.codigo).toBe('pages_so_web');
+      expect(github.estado.chamadas).toHaveLength(0);
     });
   });
 
