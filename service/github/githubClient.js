@@ -301,6 +301,18 @@ async function listarRepositorios(token) {
     }));
 }
 
+// Mensagens dos commits mais recentes de um branch (do mais novo para o mais
+// antigo). A refatoração lê os títulos "vX.Y.Z" para numerar os próximos.
+async function listarMensagensDeCommits(token, { owner, nome, branch, limite = 30 }) {
+  const consulta = `sha=${encodeURIComponent(branch)}&per_page=${Math.min(Math.max(limite, 1), 100)}`;
+  const resultado = await chamarApi(token, 'GET', `/repos/${codificar(owner)}/${codificar(nome)}/commits?${consulta}`);
+  // Branch sem commits (repositório vazio) responde 409.
+  if (resultado.status === 409) return [];
+  if (!resultado.ok) throw traduzirErro(resultado, 'ler o histórico de commits');
+  if (!Array.isArray(resultado.dados)) throw respostaInesperada('ler o histórico de commits', resultado.status);
+  return resultado.dados.map((c) => (typeof c?.commit?.message === 'string' ? c.commit.message : ''));
+}
+
 // Cria `novoBranch` a partir do HEAD de `aPartirDe` (usado para publicar num
 // repositório que já existe sem mexer no branch principal dele).
 async function criarBranch(token, { owner, nome, novoBranch, aPartirDe }, opcoes = {}) {
@@ -449,13 +461,18 @@ async function publicarArquivos(token, { owner, nome, branch, arquivos, mensagem
   const arvoreBase = commitBase.dados?.tree?.sha;
   if (!arvoreBase) throw respostaInesperada('ler o commit atual', commitBase.status);
 
-  const entradas = arquivos.map(({ caminho, conteudo }) => ({
-    path: caminho,
-    mode: '100644',
-    type: 'blob',
-    // O GitHub recusa conteúdo vazio na criação da árvore: arquivo vazio vira só uma quebra de linha.
-    content: typeof conteudo === 'string' && conteudo !== '' ? conteudo : '\n',
-  }));
+  const entradas = arquivos.map(({ caminho, conteudo, remover }) =>
+    remover
+      ? // sha null sobre a árvore base apaga o arquivo no novo commit.
+        { path: caminho, mode: '100644', type: 'blob', sha: null }
+      : {
+          path: caminho,
+          mode: '100644',
+          type: 'blob',
+          // O GitHub recusa conteúdo vazio na criação da árvore: arquivo vazio vira só uma quebra de linha.
+          content: typeof conteudo === 'string' && conteudo !== '' ? conteudo : '\n',
+        }
+  );
 
   const arvore = await chamarApi(token, 'POST', `${base}/git/trees`, { base_tree: arvoreBase, tree: entradas });
   if (!arvore.ok) throw traduzirErro(arvore, 'montar a árvore de arquivos');
@@ -488,5 +505,6 @@ module.exports = {
   criarRepositorio,
   criarBranch,
   publicarArquivos,
+  listarMensagensDeCommits,
   ativarPages,
 };

@@ -383,6 +383,7 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
 
 module.exports = {
   DestinoInvalidoError,
+  githubConfigurado,
   prepararDestino,
   publicarCodigoGerado,
   resumoDoDestino,

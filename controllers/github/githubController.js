@@ -14,6 +14,7 @@ const githubClient = require('../../service/github/githubClient');
 const conexaoRepository = require('../../service/github/conexaoRepository');
 const { criarState, consumirState, TTL_MS } = require('../../service/github/oauthState');
 const { validarNomeRepo } = require('../../service/github/nomeRepo');
+const { destinoSalvo } = require('../../service/github/destinoSalvo');
 const { detectarConflitos } = require('../../service/codegen/caminhos');
 const { validarConteudoDocumento } = require('../../service/documentos/validarConteudoDocumento');
 const { separarArquivos, gravarRepositorio, enviarArquivosComCi } = require('../../service/github/publicacao');
@@ -280,38 +281,6 @@ function validarCorpoPublicacao(corpo) {
   if (pedidoPages.erro) return { erro: pedidoPages.erro };
 
   return { nomeRepo: nome.nome, privado, descricao, pages: pedidoPages.pages };
-}
-
-function branchValido(branch) {
-  return (
-    typeof branch === 'string' &&
-    /^[A-Za-z0-9._/-]{1,255}$/.test(branch) &&
-    !branch.includes('..') &&
-    !branch.includes('//') &&
-    !branch.startsWith('/') &&
-    !branch.endsWith('/')
-  );
-}
-
-// O repositório já salvo no documento só é reaproveitado se for da MESMA conta
-// do GitHub conectada agora e tiver dados utilizáveis (o JSON pode ter sido
-// editado à mão). Devolve o destino ou null.
-function destinoSalvo(salvo, login) {
-  if (!salvo || typeof salvo !== 'object' || Array.isArray(salvo)) return null;
-
-  const { owner, nome, branch } = salvo;
-  if (typeof owner !== 'string' || owner.toLowerCase() !== login.toLowerCase()) return null;
-  if (!validarNomeRepo(nome).ok || !branchValido(branch)) return null;
-
-  return {
-    owner,
-    nome,
-    branch,
-    url: `https://github.com/${owner}/${nome}`,
-    // Visibilidade não é checada de novo; na dúvida, mostra como privado.
-    privado: salvo.privado !== false,
-    commit_sha: typeof salvo.commit_sha === 'string' && salvo.commit_sha ? salvo.commit_sha : null,
-  };
 }
 
 async function removerConexaoSemFalhar(usuarioId) {

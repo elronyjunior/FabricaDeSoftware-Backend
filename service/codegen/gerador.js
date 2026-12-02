@@ -530,6 +530,8 @@ async function gerarCodigoProjeto({
 
 module.exports = {
   gerarCodigoProjeto,
+  // usado também pela refatoração (service/refatoracao)
+  escreverArquivoComIa,
   // expostos para teste
   planejar,
   gerarArquivo,
