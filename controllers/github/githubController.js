@@ -14,10 +14,11 @@ const githubClient = require('../../service/github/githubClient');
 const conexaoRepository = require('../../service/github/conexaoRepository');
 const { criarState, consumirState, TTL_MS } = require('../../service/github/oauthState');
 const { validarNomeRepo } = require('../../service/github/nomeRepo');
+const { destinoSalvo } = require('../../service/github/destinoSalvo');
 const { detectarConflitos } = require('../../service/codegen/caminhos');
 const { validarConteudoDocumento } = require('../../service/documentos/validarConteudoDocumento');
 const { separarArquivos, gravarRepositorio, enviarArquivosComCi } = require('../../service/github/publicacao');
-const { MSG_SO_WEB, projetoEhWeb, lerPedidoDePages, ligarPages } = require('../../service/github/paginas');
+const { MSG_SEM_INTERFACE, projetoAceitaPages, lerPedidoDePages } = require('../../service/github/paginas');
 
 const { GithubError } = githubClient;
 
@@ -282,38 +283,6 @@ function validarCorpoPublicacao(corpo) {
   return { nomeRepo: nome.nome, privado, descricao, pages: pedidoPages.pages };
 }
 
-function branchValido(branch) {
-  return (
-    typeof branch === 'string' &&
-    /^[A-Za-z0-9._/-]{1,255}$/.test(branch) &&
-    !branch.includes('..') &&
-    !branch.includes('//') &&
-    !branch.startsWith('/') &&
-    !branch.endsWith('/')
-  );
-}
-
-// O repositório já salvo no documento só é reaproveitado se for da MESMA conta
-// do GitHub conectada agora e tiver dados utilizáveis (o JSON pode ter sido
-// editado à mão). Devolve o destino ou null.
-function destinoSalvo(salvo, login) {
-  if (!salvo || typeof salvo !== 'object' || Array.isArray(salvo)) return null;
-
-  const { owner, nome, branch } = salvo;
-  if (typeof owner !== 'string' || owner.toLowerCase() !== login.toLowerCase()) return null;
-  if (!validarNomeRepo(nome).ok || !branchValido(branch)) return null;
-
-  return {
-    owner,
-    nome,
-    branch,
-    url: `https://github.com/${owner}/${nome}`,
-    // Visibilidade não é checada de novo; na dúvida, mostra como privado.
-    privado: salvo.privado !== false,
-    commit_sha: typeof salvo.commit_sha === 'string' && salvo.commit_sha ? salvo.commit_sha : null,
-  };
-}
-
 async function removerConexaoSemFalhar(usuarioId) {
   try {
     await conexaoRepository.removerConexao(usuarioId);
@@ -358,7 +327,8 @@ async function responderFalhaDePublicacao(res, erro, { usuarioId, documentoId, r
 }
 
 // POST /api/documentos/:id/publicar-github  { nomeRepo, privado?, descricao?, pages? }
-// `pages: true` liga o GitHub Pages depois do envio (só projeto do tipo Web).
+// `pages: true` publica a prévia no GitHub Pages (projeto com tela; ver
+// paginas.js): site estático direto do branch ou app compilado pelo Actions.
 exports.publicarDocumento = async (req, res) => {
   const usuarioId = exigirUsuario(req, res);
   if (usuarioId === null) return;
@@ -393,8 +363,8 @@ exports.publicarDocumento = async (req, res) => {
     const documento = resultado.rows[0];
     if (!documento) return res.status(404).json({ message: 'Documento não encontrado.' });
 
-    if (corpo.pages && !projetoEhWeb(documento.projeto_tipo)) {
-      return res.status(400).json({ codigo: 'pages_so_web', message: MSG_SO_WEB });
+    if (corpo.pages && !projetoAceitaPages(documento.projeto_tipo)) {
+      return res.status(400).json({ codigo: 'pages_sem_interface', message: MSG_SEM_INTERFACE });
     }
 
     const conteudo = documento.conteudo_json;
@@ -478,26 +448,16 @@ exports.publicarDocumento = async (req, res) => {
       }
     }
 
-    const { commitSha, ci } = await enviarArquivosComCi(token, {
+    // Uma falha no Pages não desfaz a publicação: vai explicada em `pages`.
+    const { commitSha, ci, pages } = await enviarArquivosComCi(token, {
       owner: destino.owner,
       nome: destino.nome,
       branch: destino.branch,
       publicaveis,
       mensagem: mensagemCommit,
       scope: conexao.scope,
+      pages: corpo.pages ? { privado: destino.privado } : null,
     });
-
-    // Depois do envio (o Pages precisa do index.html já no branch). Uma falha
-    // aqui não desfaz a publicação: vai explicada em `pages`.
-    const pages = corpo.pages
-      ? await ligarPages(token, {
-          owner: destino.owner,
-          nome: destino.nome,
-          branch: destino.branch,
-          privado: destino.privado,
-          arquivos: publicaveis,
-        })
-      : undefined;
 
     // Pages já ligado numa publicação anterior continua valendo.
     const pagesUrl = pages?.ativado

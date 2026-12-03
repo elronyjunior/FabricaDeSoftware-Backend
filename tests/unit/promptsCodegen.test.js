@@ -147,6 +147,41 @@ describe('buildPromptPlano', () => {
   });
 });
 
+describe('ajustes vindos do teste do sistema veterinário (Flutter)', () => {
+  it('o plano exige o esqueleto web/ do Flutter e orienta o flutter create', () => {
+    const { system } = buildPromptPlano(ctxBase(), { maxArquivos: 30, maxCamadas: 6 });
+    expect(system).toContain('web/index.html');
+    expect(system).toContain('web/manifest.json');
+    expect(system).toContain('flutter create . --platforms=web');
+  });
+
+  it('o arquivo é revisado como um compilador (imports, parênteses, fábricas chamadas)', () => {
+    expect(ARQUIVO_SYSTEM).toMatch(/revise o arquivo como um compilador/);
+  });
+
+  it('manifestos pedem a major mais recente e o README do Flutter cita o flutter create', () => {
+    const plano = planoBase();
+    const dependencias = { completas: [], resumoImports: [] };
+    const manifesto = buildPromptArquivo({
+      ctx: ctxBase(),
+      plano,
+      camadaIndice: 1,
+      arquivo: { caminho: 'app/pubspec.yaml', descricao: 'Manifesto', depende_de: [] },
+      dependencias,
+    });
+    expect(manifesto.user).toContain('versão MAJOR mais recente');
+
+    const readme = buildPromptArquivo({
+      ctx: ctxBase(),
+      plano,
+      camadaIndice: 1,
+      arquivo: { caminho: 'README.md', descricao: 'Guia', depende_de: [] },
+      dependencias,
+    });
+    expect(readme.user).toContain('flutter create . --platforms=web');
+  });
+});
+
 describe('buildPromptArquivo', () => {
   const arquivo = { caminho: 'src/app.js', descricao: 'Entrada', depende_de: ['db/schema.sql'] };
   const dependencias = {

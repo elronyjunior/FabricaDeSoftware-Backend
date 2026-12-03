@@ -407,10 +407,13 @@ function anexarAviso(arquivo, aviso) {
 // plano fica pronto, e onArquivo(arquivo) a cada arquivo terminado (inclusive
 // os criados ou refeitos na verificação de consistência - o mesmo caminho
 // pode vir de novo, e a versão mais recente vale).
+// `publicacao`: { pages: true, url } quando o usuário pediu a prévia no GitHub
+// Pages; os prompts orientam a IA a escrever um código que o Pages publica.
 async function gerarCodigoProjeto({
   projetoId,
   instrucoesExtras,
   documentosIds,
+  publicacao = null,
   onProgresso = () => {},
   onPlano = () => {},
   onArquivo = () => {},
@@ -418,6 +421,7 @@ async function gerarCodigoProjeto({
   onProgresso({ stage: 'montando_contexto' });
   const ctx = await montarContextoCodegen(projetoId, { documentosIds });
   if (!ctx) throw new Error('Projeto não encontrado');
+  ctx.publicacao = publicacao?.pages ? { pages: true, url: publicacao.url ?? null } : null;
 
   // Gasto de tokens da geração inteira (plano, arquivos, leituras e reparo).
   const uso = { chamadas: 0, leituras: 0, ...usoVazio() };
@@ -530,6 +534,8 @@ async function gerarCodigoProjeto({
 
 module.exports = {
   gerarCodigoProjeto,
+  // usado também pela refatoração (service/refatoracao)
+  escreverArquivoComIa,
   // expostos para teste
   planejar,
   gerarArquivo,

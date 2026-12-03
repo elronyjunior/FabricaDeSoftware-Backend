@@ -12,6 +12,7 @@
 // o prefixo compartilhado fica elegível a prompt caching no futuro.
 
 const { eManifestoDeDependencias, eArquivoAgregador } = require('./caminhos');
+const { textoPreviaPages } = require('./previaPages');
 
 const MAX_CARACTERES_ESCOPO = { completo: 3000, compacto: 1500 };
 const MAX_CARACTERES_REQUISITOS = { completo: 20000, compacto: 6000 };
@@ -73,6 +74,10 @@ function contextoEmTexto(ctx, { compacto = false } = {}) {
     partes.push(`DOCUMENTOS TÉCNICOS JÁ GERADOS PARA O PROJETO\n${blocos.join('\n\n')}`);
   }
 
+  // O usuário pediu a prévia no GitHub Pages: o plano e cada arquivo já nascem
+  // compatíveis com ela (mesmo texto em todos os arquivos, então fica no cache).
+  if (ctx.publicacao?.pages) partes.push(textoPreviaPages({ url: ctx.publicacao.url ?? null }));
+
   return partes.join('\n\n');
 }
 
@@ -91,6 +96,7 @@ REGRAS:
 - Organize os arquivos em CAMADAS ordenadas por dependência: cada camada só pode depender de arquivos de camadas ANTERIORES (ex.: esquema do banco -> modelos/repositórios -> serviços -> controllers/rotas -> app, configuração e testes). Arquivos da MESMA camada são escritos ao mesmo tempo e não enxergam uns aos outros.
 - Limites rígidos: no máximo ${maxArquivos} arquivos no total e ${maxCamadas} camadas. É um ponto de partida funcional e revisável, não o sistema inteiro: priorize os requisitos funcionais mais importantes e prefira poucos arquivos bem escolhidos a muitos arquivos rasos.
 - Se a stack tiver backend e frontend/app, separe em pastas de topo (ex.: "backend/" e "frontend/").
+- App Flutter que roda na web: inclua o esqueleto de plataforma que o Flutter exige, "web/index.html" e "web/manifest.json" dentro da pasta do app (ex.: "frontend/web/index.html"), além de "pubspec.yaml", "analysis_options.yaml" e "lib/main.dart". Ícones e outros binários ficam de fora: o README orienta rodar "flutter create . --platforms=web" na pasta do app para completá-los sem apagar o código.
 - Caminhos: relativos à raiz do repositório, com "/" como separador (nunca "\\", nunca começando com "/" ou "./", nunca com ".."), só arquivos de TEXTO (código, configuração, documentação). NUNCA inclua .env (use .env.example), lockfiles (package-lock.json, yarn.lock...), binários, imagens, node_modules nem workflows do GitHub Actions.
 - Coloque os manifestos de dependências (package.json, requirements.txt, pubspec.yaml, pom.xml...) e o README.md na ÚLTIMA camada, com "depende_de" apontando os arquivos de código: assim eles listam exatamente o que o código usa. Defina em "convencoes" o que afeta os imports (ex.: CommonJS vs ESM) para os arquivos anteriores já saberem.
 - Inclua README.md (como instalar, configurar e rodar), .gitignore e, se houver variáveis de ambiente, .env.example. Segredos nunca ficam no código: configuração por variáveis de ambiente.
@@ -181,6 +187,7 @@ REGRAS DE SAÍDA (críticas):
 - NÃO use cercas de markdown (\`\`\`) em volta do arquivo, NÃO escreva explicações antes ou depois e NÃO diga "aqui está o arquivo".
 - Se o arquivo for Markdown (.md), escreva o Markdown normalmente (ele pode conter blocos de código).
 - O arquivo deve ser completo e funcional: sem "...", sem "// resto do código aqui" e sem TODO no lugar de implementação.
+- Antes de responder, revise o arquivo como um compilador faria: todo símbolo usado está importado (inclusive de pacotes), parênteses e chaves fecham, fábricas (ex.: middlewares que retornam funções) são chamadas com "()" e as assinaturas batem com a versão dos pacotes.
 
 REGRAS DE CÓDIGO:
 - Siga a stack, as convenções e a descrição deste arquivo no plano.
@@ -198,10 +205,10 @@ function instrucoesPorTipoDeArquivo(caminho) {
   const nome = caminho.split('/').pop().toLowerCase();
 
   if (eManifestoDeDependencias(caminho)) {
-    return `Este é um manifesto de dependências: liste EXATAMENTE os pacotes usados pelo código (veja os imports no RESUMO DOS ARQUIVOS JÁ GERADOS), com versões estáveis recentes que você tenha certeza que existem, e inclua scripts/comandos úteis (iniciar, desenvolvimento, testes) coerentes com os arquivos do plano. Não liste pacotes que o código não usa. O script/comando de testes roda no CI (GitHub Actions) sem interação: nada de modo watch, e ele deve passar sem banco, rede ou variáveis de ambiente reais. Se houver script de build, ele também precisa passar no CI.`;
+    return `Este é um manifesto de dependências: liste EXATAMENTE os pacotes usados pelo código (veja os imports no RESUMO DOS ARQUIVOS JÁ GERADOS), com versões estáveis recentes que você tenha certeza que existem (use a versão MAJOR mais recente que você conhece de cada pacote, nunca uma major antiga ou descontinuada; a API usada no código precisa ser a dessa versão, e a restrição de SDK/linguagem precisa aceitá-las), e inclua scripts/comandos úteis (iniciar, desenvolvimento, testes) coerentes com os arquivos do plano. Não liste pacotes que o código não usa. O script/comando de testes roda no CI (GitHub Actions) sem interação: nada de modo watch, e ele deve passar sem banco, rede ou variáveis de ambiente reais. Se houver script de build, ele também precisa passar no CI.`;
   }
   if (nome === 'readme.md') {
-    return `Este é o README do projeto: descreva o que ele faz, a stack, a estrutura de pastas, como instalar, configurar (variáveis de ambiente) e rodar, e um resumo dos principais endpoints/telas conforme os arquivos do plano. Use apenas comandos que existam de fato nos arquivos do projeto. Inclua uma nota curta informando que o projeto foi gerado por IA (Fábrica de Software) a partir dos requisitos e deve ser revisado antes de ir para produção.`;
+    return `Este é o README do projeto: descreva o que ele faz, a stack, a estrutura de pastas, como instalar, configurar (variáveis de ambiente) e rodar, e um resumo dos principais endpoints/telas conforme os arquivos do plano. Use apenas comandos que existam de fato nos arquivos do projeto. Se houver app Flutter, oriente rodar "flutter create . --platforms=web" (ou as plataformas usadas) na pasta do app antes do primeiro "flutter run", para gerar ícones e arquivos de plataforma que não vão no repositório. Inclua uma nota curta informando que o projeto foi gerado por IA (Fábrica de Software) a partir dos requisitos e deve ser revisado antes de ir para produção.`;
   }
   if (nome === '.env.example') {
     return `Liste TODAS as variáveis de ambiente que o código usa (veja o RESUMO DOS ARQUIVOS JÁ GERADOS), uma por linha, com valores de exemplo claramente falsos e um comentário curto quando útil.`;

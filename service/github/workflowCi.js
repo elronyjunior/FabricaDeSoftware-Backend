@@ -400,6 +400,8 @@ function incluirWorkflowCi(publicaveis, { scope }) {
 
 module.exports = {
   CAMINHO_WORKFLOW,
+  escalar,
+  passoYaml,
   detectarProjetos,
   montarWorkflowCi,
   temEscopoWorkflow,

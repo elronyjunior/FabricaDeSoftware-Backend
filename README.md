@@ -27,6 +27,7 @@ API REST em **Node.js + Express** da plataforma **Fábrica de Software**: gestã
 12. [Principais rotas da API](#12-principais-rotas-da-api)
 13. [Problemas comuns](#13-problemas-comuns)
 14. [Geração de código com IA e publicação no GitHub](#14-geração-de-código-com-ia-e-publicação-no-github)
+15. [Refatoração de código com IA](#15-refatoração-de-código-com-ia)
 
 ---
 
@@ -115,6 +116,7 @@ Levantados a partir das rotas da API e das telas do aplicativo.
 | RF21 | Gerenciar os testes do projeto e sua situação | `/api/testes` |
 | RF22 | Consultar relatórios/dashboard com indicadores dos projetos | `GET /api/relatorios/dashboard` |
 | RF23 | Registrar e consultar o log de alterações (auditoria) | `/api/logs` |
+| RF24 | Refatorar uma versão do código com IA (conversa sem histórico, aceite por arquivo/trecho, edição manual, alteração de requisitos em conflito e commits `vX.Y.Z` no GitHub) | `POST /api/codigo/:documentoId/refatoracao`, `/api/refatoracao/*` |
 
 ---
 
@@ -203,6 +205,7 @@ FabricaDeSoftware-Backend/
 ├── service/
 │   ├── ai/                 # Claude: prompts, fila de jobs, tratamento de erros, render de diagramas
 │   ├── codegen/            # Geração de código em camadas
+│   ├── refatoracao/        # Refatoração do código com IA (sessão, diff em trechos, requisitos, commits)
 │   ├── documentos/         # Validação e gravação de documentos
 │   ├── github/             # OAuth, cliente da API e criptografia do token
 │   ├── projetos/
@@ -394,6 +397,7 @@ Todas começam com `/api` e, exceto as de autenticação, exigem `Authorization:
 | Cadastros | `/tecnologias`, `/requisitos`, `/contribuidores`, `/recursos` |
 | Documentos | `GET/POST /documentos`, `GET /documentos/projeto/:projetoId`, `GET/PUT /documentos/:id/conteudo`, `POST /documentos/diagrama-mermaid` |
 | IA | `POST /ai/gerar-requisitos`, `/ai/chat-requisitos`, `/ai/gerar-diagrama-caso-uso`, `/ai/refinar-diagrama-caso-uso`, `/ai/estimar-orcamento`, `/ai/gerar-documento`, `/ai/retrabalhar-secoes`, `/ai/chat-documento`, `/ai/gerar-codigo` + `GET .../status/:jobId` |
+| Refatoração | `POST /codigo/:documentoId/refatoracao`, `GET/DELETE /refatoracao/:sessaoId`, `GET .../arquivo`, `POST .../pedidos` + `GET .../pedidos/:id`, `POST .../pedidos/:id/confirmar-regras` e `/cancelar`, `POST .../propostas/:id/aplicar` e `/recusar`, `POST .../edicao-manual`, `POST .../concluir` |
 | GitHub | `GET /github/status`, `GET /github/repositorios`, `POST /github/oauth/iniciar`, `GET /github/oauth/callback`, `DELETE /github/conexao`, `POST /documentos/:id/publicar-github` |
 | Treinamentos | `/treinamentos`, `GET /treinamentos/:id/presenca`, `PUT /treinamentos/presenca/lote`, alunos e dias da planilha |
 | Testes | `/testes`, `GET /testes/projeto/:projeto_id` |
@@ -476,4 +480,27 @@ Sem as variáveis `GITHUB_*`, o servidor sobe normalmente e as rotas `/api/githu
 
 O escopo pedido ao GitHub é `repo workflow`: `repo` cria o repositório e envia os arquivos; `workflow` permite incluir o `.github/workflows/fabrica-ci.yml` (conexões antigas, só com `repo`, publicam sem o CI até reconectar). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.
 
-**GitHub Pages (projetos do tipo Web):** com `pages: true` (no `repositorio` de `POST /api/ai/gerar-codigo`, só para repositório novo, ou no corpo de `POST /api/documentos/:id/publicar-github`), depois do envio o servidor liga o Pages servindo a raiz do branch (ou `docs/`). Só vale para site estático pronto: precisa de `index.html` na raiz ou em `docs/` e de nenhum script `build` no `package.json`. A resposta traz `pages: { ativado, url | motivo }` e o link fica em `repositorio.pages_url`. No plano gratuito o GitHub só libera o Pages em repositório público; em privado o código é publicado e o `motivo` explica.
+**GitHub Pages (prévia do app):** com `pages: true` (no `repositorio` de `POST /api/ai/gerar-codigo`, só para repositório novo, ou no corpo de `POST /api/documentos/:id/publicar-github`), o servidor publica uma prévia do código como site. Vale para projetos com tela (Web, Mobile, Desktop e Híbrido); o tipo API é recusado com `pages_sem_interface`. O modo sai dos arquivos (`service/github/paginas.js`):
+
+| Código | Como a prévia é publicada |
+|---|---|
+| Site estático (`index.html` na raiz ou em `docs/`, sem script `build`) | Depois do envio, o Pages passa a servir o próprio branch. |
+| React com Vite ou Create React App, Flutter Web (na raiz ou numa pasta como `frontend/`) | Antes do envio, o Pages é ligado em modo *workflow*; o commit leva o `.github/workflows/fabrica-pages.yml`, que compila (`vite build --base=/<repo>/`, `npm run build` com `PUBLIC_URL`, ou `flutter build web --base-href /<repo>/`, criando o esqueleto `web/` com `flutter create` se faltar) e publica com `actions/deploy-pages`. Cada push no branch (inclusive os commits da refatoração) publica de novo. |
+| Outras stacks com build (ex.: Next.js) | Não liga o Pages; o `motivo` explica. |
+
+A IA sabe da prévia: com o Pages pedido na geração, o plano e cada arquivo recebem a orientação de `service/codegen/previaPages.js`. Ela diz para usar uma stack que a prévia publica, respeitar o subcaminho `/<repo>/` (sem caminhos absolutos, rotas com `basename`), manter a tela funcionando sem o backend (que não roda no Pages) e pôr o endereço da prévia no README. Na refatoração de uma versão que já tem `pages_url`, a mesma orientação pede para não quebrar o site.
+
+O modo *workflow* precisa do escopo `workflow` (o mesmo do CI): conexões só com `repo` publicam o código sem o Pages e o `motivo` pede para reconectar. A resposta traz `pages: { ativado, url, modo?, stack? | motivo }` e o link fica em `repositorio.pages_url`; no modo *workflow* o site abre quando o Actions termina (alguns minutos no primeiro envio). No plano gratuito o GitHub só libera o Pages em repositório público; em privado o código é publicado e o `motivo` explica.
+
+---
+
+## 15. Refatoração de código com IA
+
+Retrabalha uma versão do código **sem gerar do zero**. A conversa não é salva: cada pedido é independente e a IA recebe a cópia de trabalho atual (já com o que foi aceito), os requisitos do projeto e ferramentas para ler os arquivos.
+
+1. `POST /api/codigo/:documentoId/refatoracao` abre uma sessão em memória (2 h sem uso, até 5 por usuário, só o dono acessa) com uma cópia dos arquivos da versão.
+2. `POST /api/refatoracao/:sessaoId/pedidos { texto }` dispara o pedido (`202`), acompanhado por `GET .../pedidos/:pedidoId`. Status possíveis: `analisando` → `reescrevendo` → `pronto` (com `proposta`), ou `conflito`, `sem_mudancas`, `recusado`, `erro`. Só um pedido por vez (`409 pedido_em_andamento`).
+3. **Regra de negócio:** se o pedido contraria um requisito do projeto, o pedido para em `conflito` e lista cada regra (código, texto atual, texto proposto, motivo). Nada muda até `POST .../confirmar-regras`, que altera os requisitos numa transação e só depois reescreve o código; `POST .../cancelar` descarta. Requisito usado por **outros projetos** não é editado: nasce um requisito novo com o texto proposto, ligado só a este projeto com o mesmo código. A IA também pode propor requisito novo (próximo `RF-NNN`/`RNF-NNN` livre).
+4. A proposta traz, por arquivo, a ação (`alterar`/`criar`/`remover`) e o diff em **trechos**. `POST .../propostas/:id/aplicar { selecao }` aceita `'tudo'` ou `{ caminho: 'tudo' | [índices de trecho] }`; `.../recusar` descarta. Se o arquivo mudou depois da proposta, responde `409 proposta_desatualizada`.
+5. `POST .../edicao-manual { caminho, conteudo }` edita ou cria arquivo (pastas incluídas no caminho); `{ caminho, remover: true }` remove. `.env`, `node_modules/`, `.git/` e workflows são recusados.
+6. `POST .../concluir { publicar }` salva uma **versão nova** (documento Código-Fonte novo com `origem.tipo = 'refatoracao'`; a versão base nunca muda). Se a versão base já foi publicada no GitHub e `publicar` é `true`, cada mudança aceita vira **um commit** no mesmo repositório e branch, com título `vX.Y.Z` e um parágrafo em português. A versão parte do último título `vX.Y.Z` do branch (sem nenhum, a geração inicial conta como `v0.1.0`) e cada commit soma 1 no patch. Se o envio falhar no meio, a versão fica salva como "envio não concluído" e a resposta traz os commits que entraram e o erro.

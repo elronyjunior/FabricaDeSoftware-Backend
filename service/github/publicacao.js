@@ -13,7 +13,7 @@ const conexaoRepository = require('./conexaoRepository');
 const { validarNomeRepo } = require('./nomeRepo');
 const { validarCaminho } = require('../codegen/caminhos');
 const { incluirWorkflowCi } = require('./workflowCi');
-const { MSG_SO_WEB, lerPedidoDePages, ligarPages } = require('./paginas');
+const { MSG_SEM_INTERFACE, lerPedidoDePages, prepararPages, concluirPages } = require('./paginas');
 
 const { GithubError } = githubClient;
 
@@ -96,36 +96,63 @@ async function gravarRepositorio(documentoId, repositorio, { definirUrl }) {
   );
 }
 
-// Envia os arquivos num commit, com o workflow do Actions (fabrica-ci.yml)
-// quando o token permite. Se o GitHub recusar o envio COM o workflow (ex.:
-// política da organização), tenta de novo sem ele: o código chega ao
-// repositório e `ci` explica por que o CI ficou de fora. Devolve
-// { commitSha, ci }. Erros de token/permissão do repositório não têm nova
-// tentativa (falhariam igual).
-async function enviarArquivosComCi(token, { owner, nome, branch, publicaveis, mensagem, scope }) {
-  const { arquivos, ci } = incluirWorkflowCi(publicaveis, { scope });
+// Envia os arquivos num commit, com os workflows do Actions quando o token
+// permite: o CI (fabrica-ci.yml) e, com `pages` pedido e um app que compila,
+// o da prévia no Pages (fabrica-pages.yml; ver paginas.js). Se o GitHub recusar
+// o envio COM workflows (ex.: política da organização), tenta de novo sem
+// eles: o código chega ao repositório e `ci`/`pages` explicam o que ficou de
+// fora. Erros de token/permissão do repositório não têm nova tentativa
+// (falhariam igual).
+// `pages`: { privado } quando o usuário pediu o GitHub Pages.
+// Devolve { commitSha, ci, pages? }.
+async function enviarArquivosComCi(token, { owner, nome, branch, publicaveis, mensagem, scope, pages = null }) {
+  // Antes do envio: no modo Actions o Pages já precisa estar ligado quando o
+  // push disparar o workflow.
+  const planoPages = pages
+    ? await prepararPages(token, { owner, nome, branch, privado: pages.privado, arquivos: publicaveis, scope })
+    : null;
+  const workflowPages = planoPages?.workflow ?? null;
+
+  const { arquivos: comCi, ci } = incluirWorkflowCi(publicaveis, { scope });
+  const arquivos = workflowPages
+    ? [...comCi.filter((a) => a.caminho !== workflowPages.caminho), workflowPages]
+    : comCi;
   const alvo = { owner, nome, branch, mensagem };
 
-  if (!ci.incluido) {
-    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
-    return { commitSha, ci };
+  let commitSha;
+  let ciFinal = ci;
+  let workflowPagesEnviado = Boolean(workflowPages);
+  if (!ci.incluido && !workflowPages) {
+    ({ commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos }));
+  } else {
+    try {
+      ({ commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos }));
+    } catch (erro) {
+      if (!(erro instanceof GithubError) || erro.codigo === 'github_token_invalido' || erro.status === null) throw erro;
+      console.warn(`O GitHub recusou o envio com os workflows do Actions (${descreverErro(erro)}); enviando sem eles.`);
+      ({ commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos: publicaveis }));
+      workflowPagesEnviado = false;
+      if (ci.incluido) {
+        ciFinal = {
+          incluido: false,
+          motivo: 'O GitHub recusou o arquivo de workflow do Actions; o código foi enviado sem o CI.',
+        };
+      }
+    }
   }
 
-  try {
-    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos });
-    return { commitSha, ci };
-  } catch (erro) {
-    if (!(erro instanceof GithubError) || erro.codigo === 'github_token_invalido' || erro.status === null) throw erro;
-    console.warn(`O GitHub recusou o envio com o workflow de CI (${descreverErro(erro)}); enviando sem ele.`);
-    const { commitSha } = await githubClient.publicarArquivos(token, { ...alvo, arquivos: publicaveis });
-    return {
-      commitSha,
-      ci: {
-        incluido: false,
-        motivo: 'O GitHub recusou o arquivo de workflow do Actions; o código foi enviado sem o CI.',
-      },
-    };
-  }
+  // Depois do envio (no modo "branch" o Pages precisa do index.html já lá).
+  const resultadoPages = planoPages
+    ? await concluirPages(token, planoPages, {
+        owner,
+        nome,
+        branch,
+        privado: pages.privado,
+        workflowEnviado: workflowPagesEnviado,
+      })
+    : undefined;
+
+  return { commitSha, ci: ciFinal, ...(resultadoPages ? { pages: resultadoPages } : {}) };
 }
 
 function nomeDoBranchNovo(agora = new Date()) {
@@ -202,11 +229,11 @@ async function removerConexaoSemFalhar(usuarioId) {
 // Valida o destino ANTES da geração começar (para não gastar com a IA e só
 // descobrir no fim que o repositório não serve). Devolve o destino preparado,
 // que carrega o token em memória até a publicação. Lança DestinoInvalidoError.
-// `projetoWeb`: o projeto é do tipo Web (só ele pode pedir o GitHub Pages).
-async function prepararDestino({ usuarioId, repositorio, projetoWeb = false }) {
+// `aceitaPages`: o tipo do projeto tem tela (API não pode pedir o GitHub Pages).
+async function prepararDestino({ usuarioId, repositorio, aceitaPages = false }) {
   const pedido = lerPedidoDeDestino(repositorio);
-  if (pedido.pages && !projetoWeb) {
-    throw new DestinoInvalidoError(MSG_SO_WEB, { codigo: 'pages_so_web' });
+  if (pedido.pages && !aceitaPages) {
+    throw new DestinoInvalidoError(MSG_SEM_INTERFACE, { codigo: 'pages_sem_interface' });
   }
 
   if (!githubConfigurado()) {
@@ -334,25 +361,15 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
       alvo = { owner: destino.owner, nome: destino.nome, url: destino.url, privado: destino.privado, branch: destino.branch };
     }
 
-    const { commitSha, ci } = await enviarArquivosComCi(destino.token, {
+    const { commitSha, ci, pages } = await enviarArquivosComCi(destino.token, {
       owner: alvo.owner,
       nome: alvo.nome,
       branch: alvo.branch,
       publicaveis,
       mensagem: MENSAGEM_COMMIT_GERACAO,
       scope: destino.scope,
+      pages: destino.pages ? { privado: alvo.privado } : null,
     });
-
-    // Depois do envio (o Pages precisa do index.html já no branch).
-    const pages = destino.pages
-      ? await ligarPages(destino.token, {
-          owner: alvo.owner,
-          nome: alvo.nome,
-          branch: alvo.branch,
-          privado: alvo.privado,
-          arquivos: publicaveis,
-        })
-      : undefined;
 
     const repositorio = {
       url: alvo.url,
@@ -383,6 +400,7 @@ async function publicarCodigoGerado({ destino, documentoId, arquivos }) {
 
 module.exports = {
   DestinoInvalidoError,
+  githubConfigurado,
   prepararDestino,
   publicarCodigoGerado,
   resumoDoDestino,
