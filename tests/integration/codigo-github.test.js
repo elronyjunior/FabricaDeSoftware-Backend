@@ -605,6 +605,12 @@ describe('Geração de código com destino no GitHub', () => {
         const ordem = github.estado.chamadas.map((c) => c.caminho);
         expect(ordem.findIndex((c) => c.endsWith('/pages'))).toBeLessThan(ordem.findIndex((c) => c.endsWith('/git/trees')));
 
+        // A IA soube do Pages: o plano e cada arquivo trazem a orientação e o endereço.
+        expect(chatJson.mock.calls[0][0].user).toContain('PRÉVIA NO GITHUB PAGES');
+        expect(chatJson.mock.calls[0][0].user).toContain('https://octocat.github.io/site-vite/');
+        expect(chatText.mock.calls.length).toBeGreaterThan(0);
+        expect(chatText.mock.calls.every(([prompt]) => prompt.user.includes('PRÉVIA NO GITHUB PAGES'))).toBe(true);
+
         // O workflow não entra no documento salvo.
         const doc = await lerDocumento(job.result.documento.id);
         expect(doc.conteudo_json.arquivos.map((a) => a.caminho)).not.toContain(CAMINHO_PAGES);
@@ -689,6 +695,8 @@ describe('Geração de código com destino no GitHub', () => {
       const job = await esperarJob(inicio.body.jobId);
       expect(job.result.github.pages).toBeUndefined();
       expect(chamadasPages()).toHaveLength(0);
+      // Sem o Pages pedido, a IA não recebe a orientação.
+      expect(chatJson.mock.calls[0][0].user).not.toContain('PRÉVIA NO GITHUB PAGES');
     });
 
     it('botão "Publicar no GitHub": liga o Pages, republicar mantém o link e ligar de novo só reaponta', async () => {

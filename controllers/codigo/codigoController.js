@@ -11,6 +11,7 @@ const {
   resumoDoDestino,
 } = require('../../service/github/publicacao');
 const { projetoAceitaPages } = require('../../service/github/paginas');
+const { urlDaPrevia } = require('../../service/codegen/previaPages');
 
 const MAX_INSTRUCOES_EXTRAS = 2000;
 const MAX_DOCUMENTOS_FONTE = 20;
@@ -78,6 +79,8 @@ async function processarGeracaoCodigo(jobId, { projetoId, instrucoesExtras, docu
     projetoId,
     instrucoesExtras,
     documentosIds,
+    // A IA já escreve o código pensando na prévia do GitHub Pages pedida.
+    publicacao: destino?.pages ? { pages: true, url: urlDaPrevia(destino.owner, destino.nome) } : null,
     onProgresso: (patch) => updateJob(jobId, patch),
     onPlano: (p) => {
       parcial.titulo = p.titulo || null;

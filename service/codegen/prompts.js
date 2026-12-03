@@ -12,6 +12,7 @@
 // o prefixo compartilhado fica elegível a prompt caching no futuro.
 
 const { eManifestoDeDependencias, eArquivoAgregador } = require('./caminhos');
+const { textoPreviaPages } = require('./previaPages');
 
 const MAX_CARACTERES_ESCOPO = { completo: 3000, compacto: 1500 };
 const MAX_CARACTERES_REQUISITOS = { completo: 20000, compacto: 6000 };
@@ -72,6 +73,10 @@ function contextoEmTexto(ctx, { compacto = false } = {}) {
     );
     partes.push(`DOCUMENTOS TÉCNICOS JÁ GERADOS PARA O PROJETO\n${blocos.join('\n\n')}`);
   }
+
+  // O usuário pediu a prévia no GitHub Pages: o plano e cada arquivo já nascem
+  // compatíveis com ela (mesmo texto em todos os arquivos, então fica no cache).
+  if (ctx.publicacao?.pages) partes.push(textoPreviaPages({ url: ctx.publicacao.url ?? null }));
 
   return partes.join('\n\n');
 }

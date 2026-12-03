@@ -458,6 +458,30 @@ describe('Refatoração de código com IA', () => {
     expect(doc.rows[0].conteudo_json.repositorio).toMatchObject({ commit_sha: null, publicado_em: null });
   });
 
+  it('versão com prévia no GitHub Pages: a IA recebe o endereço e a orientação para não quebrá-la', async () => {
+    const documentoId = await criarDocumento({
+      ...CONTEUDO_BASE,
+      repositorio: {
+        url: 'https://github.com/octocat/loja',
+        owner: 'octocat',
+        nome: 'loja',
+        branch: 'main',
+        commit_sha: 'x',
+        pages_url: 'https://octocat.github.io/loja/',
+      },
+    });
+    const { sessao_id: id } = await abrir(documentoId);
+    const pedido = await post(`/api/refatoracao/${id}/pedidos`, { texto: 'Valide o e-mail' });
+    await esperarPedido(id, pedido.body.id);
+
+    const prompts = chatText.mock.calls.map(([p]) => [p.rotulo, `${p.user || ''}${p.userFixo || ''}`]);
+    const daAnalise = prompts.find(([rotulo]) => rotulo === 'refatoracao:analise')[1];
+    expect(daAnalise).toContain('PRÉVIA NO GITHUB PAGES');
+    expect(daAnalise).toContain('https://octocat.github.io/loja/');
+    // Cada arquivo reescrito também.
+    expect(prompts.filter(([rotulo]) => rotulo !== 'refatoracao:analise').every(([, texto]) => texto.includes('PRÉVIA NO GITHUB PAGES'))).toBe(true);
+  });
+
   it('sem conta do GitHub conectada a versão é salva e o erro explica', async () => {
     const documentoId = await criarDocumento({
       ...CONTEUDO_BASE,
