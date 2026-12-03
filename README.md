@@ -480,7 +480,17 @@ Sem as variáveis `GITHUB_*`, o servidor sobe normalmente e as rotas `/api/githu
 
 O escopo pedido ao GitHub é `repo workflow`: `repo` cria o repositório e envia os arquivos; `workflow` permite incluir o `.github/workflows/fabrica-ci.yml` (conexões antigas, só com `repo`, publicam sem o CI até reconectar). O app só cria repositório novo e faz commits; ele nunca apaga repositórios.
 
-**GitHub Pages (projetos do tipo Web):** com `pages: true` (no `repositorio` de `POST /api/ai/gerar-codigo`, só para repositório novo, ou no corpo de `POST /api/documentos/:id/publicar-github`), depois do envio o servidor liga o Pages servindo a raiz do branch (ou `docs/`). Só vale para site estático pronto: precisa de `index.html` na raiz ou em `docs/` e de nenhum script `build` no `package.json`. A resposta traz `pages: { ativado, url | motivo }` e o link fica em `repositorio.pages_url`. No plano gratuito o GitHub só libera o Pages em repositório público; em privado o código é publicado e o `motivo` explica.
+**GitHub Pages (prévia do app):** com `pages: true` (no `repositorio` de `POST /api/ai/gerar-codigo`, só para repositório novo, ou no corpo de `POST /api/documentos/:id/publicar-github`), o servidor publica uma prévia do código como site. Vale para projetos com tela (Web, Mobile, Desktop e Híbrido); o tipo API é recusado com `pages_sem_interface`. O modo sai dos arquivos (`service/github/paginas.js`):
+
+| Código | Como a prévia é publicada |
+|---|---|
+| Site estático (`index.html` na raiz ou em `docs/`, sem script `build`) | Depois do envio, o Pages passa a servir o próprio branch. |
+| React com Vite ou Create React App, Flutter Web (na raiz ou numa pasta como `frontend/`) | Antes do envio, o Pages é ligado em modo *workflow*; o commit leva o `.github/workflows/fabrica-pages.yml`, que compila (`vite build --base=/<repo>/`, `npm run build` com `PUBLIC_URL`, ou `flutter build web --base-href /<repo>/`, criando o esqueleto `web/` com `flutter create` se faltar) e publica com `actions/deploy-pages`. Cada push no branch (inclusive os commits da refatoração) publica de novo. |
+| Outras stacks com build (ex.: Next.js) | Não liga o Pages; o `motivo` explica. |
+
+A IA sabe da prévia: com o Pages pedido na geração, o plano e cada arquivo recebem a orientação de `service/codegen/previaPages.js`. Ela diz para usar uma stack que a prévia publica, respeitar o subcaminho `/<repo>/` (sem caminhos absolutos, rotas com `basename`), manter a tela funcionando sem o backend (que não roda no Pages) e pôr o endereço da prévia no README. Na refatoração de uma versão que já tem `pages_url`, a mesma orientação pede para não quebrar o site.
+
+O modo *workflow* precisa do escopo `workflow` (o mesmo do CI): conexões só com `repo` publicam o código sem o Pages e o `motivo` pede para reconectar. A resposta traz `pages: { ativado, url, modo?, stack? | motivo }` e o link fica em `repositorio.pages_url`; no modo *workflow* o site abre quando o Actions termina (alguns minutos no primeiro envio). No plano gratuito o GitHub só libera o Pages em repositório público; em privado o código é publicado e o `motivo` explica.
 
 ---
 

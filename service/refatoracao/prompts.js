@@ -9,6 +9,8 @@
 //   2. reescrita (texto livre, um arquivo por chamada): o conteúdo completo
 //      novo de cada arquivo.
 
+const { textoPreviaPages } = require('../codegen/previaPages');
+
 const MAX_ARQUIVOS_POR_PEDIDO = 12;
 const MAX_CARACTERES_PEDIDO = 4000;
 const MAX_CARACTERES_REGRA = 600;
@@ -30,7 +32,9 @@ function projetoEmTexto(base, projeto) {
   if (Array.isArray(base.convencoes) && base.convencoes.length) {
     linhas.push('- Convenções:', ...base.convencoes.map((c) => `  - ${c}`));
   }
-  return linhas.join('\n');
+  const texto = linhas.join('\n');
+  // Versão com prévia no GitHub Pages: as mudanças não podem quebrar o site.
+  return projeto?.pagesUrl ? `${texto}\n\n${textoPreviaPages({ url: projeto.pagesUrl, jaPublicada: true })}` : texto;
 }
 
 function regrasEmTexto(regras) {

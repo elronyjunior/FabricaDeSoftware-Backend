@@ -54,7 +54,13 @@ function executorDaSessao(sessao) {
 }
 
 function projetoDaSessao(sessao) {
-  return { nome: sessao.projetoNome || null, tipo: sessao.projetoTipo };
+  const pagesUrl = sessao.baseRepositorio?.pages_url;
+  return {
+    nome: sessao.projetoNome || null,
+    tipo: sessao.projetoTipo,
+    // Versão com prévia no GitHub Pages: a IA não pode quebrar o site.
+    pagesUrl: typeof pagesUrl === 'string' && pagesUrl ? pagesUrl : null,
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -374,21 +374,23 @@ async function criarRepositorio(token, { nome, descricao, privado }) {
   };
 }
 
-// Liga (ou reaponta) o GitHub Pages do repositório para servir `pasta` ('/' ou
-// '/docs') do `branch`. Devolve { url } do site. Já ligado (409) => só troca a
-// origem. 422/400 é o GitHub recusando o Pages ali (ex.: repositório privado
-// num plano sem Pages, Pages desligado pela organização): vira
-// 'pages_indisponivel'.
-async function ativarPages(token, { owner, nome, branch, pasta }) {
+// Liga (ou reaponta) o GitHub Pages do repositório. Devolve { url } do site.
+// - modo 'branch' (padrão): serve `pasta` ('/' ou '/docs') do `branch`;
+// - modo 'workflow': o site vem de um workflow do Actions (deploy-pages).
+// Já ligado (409) => só troca a origem. 422/400 é o GitHub recusando o Pages
+// ali (ex.: repositório privado num plano sem Pages, Pages desligado pela
+// organização): vira 'pages_indisponivel'.
+async function ativarPages(token, { owner, nome, branch, pasta, modo = 'branch' }) {
   const base = `/repos/${codificar(owner)}/${codificar(nome)}/pages`;
-  const source = { branch, path: pasta };
+  const corpo =
+    modo === 'workflow' ? { build_type: 'workflow' } : { build_type: 'legacy', source: { branch, path: pasta } };
   const urlPadrao = `https://${owner.toLowerCase()}.github.io/${nome}/`;
 
-  const criado = await chamarApi(token, 'POST', base, { source });
+  const criado = await chamarApi(token, 'POST', base, corpo);
   if (criado.ok) return { url: criado.dados?.html_url || urlPadrao };
 
   if (criado.status === 409) {
-    const atualizado = await chamarApi(token, 'PUT', base, { source });
+    const atualizado = await chamarApi(token, 'PUT', base, corpo);
     if (!atualizado.ok) throw erroDoPages(atualizado);
     const lido = await chamarApi(token, 'GET', base);
     return { url: (lido.ok && lido.dados?.html_url) || urlPadrao };

@@ -312,6 +312,8 @@ describe('Refatoração de código com IA', () => {
     expect(segundo.status).toBe(409);
     expect(segundo.body.codigo).toBe('pedido_em_andamento');
 
+    // A análise roda em segundo plano: sob carga, pode ainda não ter chegado à IA.
+    for (let i = 0; !liberar && i < 400; i += 1) await new Promise((r) => setTimeout(r, 25));
     liberar();
     const pronto = await esperarPedido(id, primeiro.body.id);
     const recusada = await post(`/api/refatoracao/${id}/propostas/${pronto.proposta.id}/recusar`, {});
@@ -454,6 +456,30 @@ describe('Refatoração de código com IA', () => {
     expect(repo.commits.map((c) => c.message.split('\n')[0])).toEqual(['Código-fonte gerado pela Fábrica de Software', 'v0.1.1']);
     const doc = await pool.query('SELECT conteudo_json FROM documentos WHERE id = $1', [fim.body.documento.id]);
     expect(doc.rows[0].conteudo_json.repositorio).toMatchObject({ commit_sha: null, publicado_em: null });
+  });
+
+  it('versão com prévia no GitHub Pages: a IA recebe o endereço e a orientação para não quebrá-la', async () => {
+    const documentoId = await criarDocumento({
+      ...CONTEUDO_BASE,
+      repositorio: {
+        url: 'https://github.com/octocat/loja',
+        owner: 'octocat',
+        nome: 'loja',
+        branch: 'main',
+        commit_sha: 'x',
+        pages_url: 'https://octocat.github.io/loja/',
+      },
+    });
+    const { sessao_id: id } = await abrir(documentoId);
+    const pedido = await post(`/api/refatoracao/${id}/pedidos`, { texto: 'Valide o e-mail' });
+    await esperarPedido(id, pedido.body.id);
+
+    const prompts = chatText.mock.calls.map(([p]) => [p.rotulo, `${p.user || ''}${p.userFixo || ''}`]);
+    const daAnalise = prompts.find(([rotulo]) => rotulo === 'refatoracao:analise')[1];
+    expect(daAnalise).toContain('PRÉVIA NO GITHUB PAGES');
+    expect(daAnalise).toContain('https://octocat.github.io/loja/');
+    // Cada arquivo reescrito também.
+    expect(prompts.filter(([rotulo]) => rotulo !== 'refatoracao:analise').every(([, texto]) => texto.includes('PRÉVIA NO GITHUB PAGES'))).toBe(true);
   });
 
   it('sem conta do GitHub conectada a versão é salva e o erro explica', async () => {
